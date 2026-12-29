@@ -6,6 +6,9 @@ from pathlib import Path
 
 from bs4 import Tag
 
+from trnsystor.quantity import Quantity
+from trnsystor.utils import standardize_name
+
 
 class ExternalFile:
     """ExternalFile class.
@@ -50,9 +53,34 @@ class ExternalFile:
             from trnsystor.context import _default_context
 
             file_counter = _default_context.file_counter
-        self.logical_unit = next(file_counter)
+        self._logical_unit = next(file_counter)
+        self._binding = None
 
         self.value = self.default
+
+    def _bind_parameter(self, model):
+        """Initialize the parameter named by the proforma with the allocated unit."""
+        key = standardize_name(self.parameter)
+        if key in model.parameters:
+            model.parameters[key] = self._logical_unit
+            self._binding = (model, key)
+
+    @property
+    def logical_unit(self):
+        """Use the current numeric parameter value for the ASSIGN statement."""
+        if self._binding is not None:
+            model, key = self._binding
+            value = model.parameters[key].value
+            if isinstance(value, Quantity):
+                return int(value.m)
+        return self._logical_unit
+
+    @logical_unit.setter
+    def logical_unit(self, value):
+        if self._binding is not None:
+            model, key = self._binding
+            model.parameters[key] = value
+        self._logical_unit = value
 
     @classmethod
     def from_tag(cls, tag, file_counter=None):

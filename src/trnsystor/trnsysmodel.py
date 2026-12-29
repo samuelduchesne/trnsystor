@@ -273,7 +273,7 @@ class TrnsysModel(Component):
     def copy(self, invalidate_connections=True):
         """Copy object.
 
-        The new object has a new unit_number.
+        The new object has a new unit_number and fresh external file units.
         The new object is translated by 50 pts to the right on the canvas.
 
         Args:
@@ -282,6 +282,15 @@ class TrnsysModel(Component):
         """
         new = copy.deepcopy(self)
         new._unit = next(new._ctx.unit_counter)
+        # Cycle resolution looks up variables by id after setting a parameter
+        # invalidates the cache. deepcopy leaves the original integer keys.
+        if new._meta and new._meta.variables:
+            new._meta.variables = {id(v): v for v in new._meta.variables.values()}
+        if new._meta and new._meta.external_files:
+            files = {id(f): f for f in new._meta.external_files.values()}
+            new._meta.external_files = files
+            for file in files.values():
+                file.logical_unit = next(new._ctx.file_counter)
         new._ctx.graph.add_node(new)
         if invalidate_connections:
             new.invalidate_connections()
@@ -378,18 +387,7 @@ class TrnsysModel(Component):
         model._meta.special_cards = (
             {id(var): var for var in special_cards} if special_cards else None
         )
-        file_vars = (
-            [
-                ExternalFile.from_tag(tag, file_counter=model._ctx.file_counter)
-                for tag in tag.find("externalFiles").children
-                if isinstance(tag, Tag)
-            ]
-            if tag.find("externalFiles")
-            else None
-        )
-        model._meta.external_files = (
-            {id(var): var for var in file_vars} if file_vars else None
-        )
+        model._set_external_files(model._meta.external_files)
 
         # Eagerly populate cache
         model._cache["inputs"] = model._get_inputs()
@@ -466,6 +464,15 @@ class TrnsysModel(Component):
             return SpecialCardsCollection(special_cards_list)
         else:
             return SpecialCardsCollection()  # return empty collection
+
+    def _set_external_files(self, tags):
+        files = {}
+        for tag in tags or ():
+            if isinstance(tag, Tag):
+                file = ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
+                file._bind_parameter(self)
+                files[id(file)] = file
+        self._meta.external_files = files or None
 
     def _get_external_files(self):
         if self._meta.external_files:
@@ -674,18 +681,8 @@ class TrnsysModel(Component):
         self._meta.cycles = type_cycles
         self._meta.special_cards = {id(var): var for var in special_cards}
 
-        tag = new_meta.external_files
-        if tag:
-            self._meta.external_files = ExternalFileCollection.from_dict(
-                {
-                    id(ext): ext
-                    for ext in {
-                        ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
-                        for tag in tag
-                        if isinstance(tag, Tag)
-                    }
-                }
-            )
+        self._invalidate_cache()
+        self._set_external_files(new_meta.external_files)
 
     def plot(self, show=True):
         """Plot the model.

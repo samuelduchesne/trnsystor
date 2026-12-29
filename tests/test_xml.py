@@ -9,6 +9,8 @@ import pytest
 from shapely.geometry import LineString, Point
 
 from trnsystor.component import Component
+from trnsystor.context import DeckContext
+from trnsystor.parsing.parser import parse
 from trnsystor.statement import Constant
 from trnsystor.trnsysmodel import TrnsysModel
 
@@ -403,8 +405,65 @@ class TestTrnsysModel:
             assert input + 2 == float(input) + 2
             assert input - 2 == float(input) - 2
 
-    def test_external_file(self, weather_type):
-        print(weather_type._to_deck())
+    def test_external_file_logical_units(self):
+        """The parameter named by the proforma must agree with ASSIGN (#26)."""
+        ctx = DeckContext()
+        readers = [
+            ("Type15-2", 1),
+            ("Type9c", 8),
+            ("Type15-3", 1),
+            ("Type107-simplified", 2),
+        ]
+        for unit, (xml, index) in enumerate(readers, start=30):
+            model = TrnsysModel.from_xml(f"tests/input_files/{xml}.xml", ctx=ctx)
+            model.external_files[0] = f"data {unit}.txt"
+            assert model.parameters[index].value.m == unit
+
+            block = parse(model._to_deck()).units[0]
+            assert block.parameters.values[index] == str(unit)
+            assert block.external_files[0].logical_unit == unit
+            assert block.external_files[0].path == f"data {unit}.txt"
+
+    def test_external_file_unit_edits(self):
+        model = TrnsysModel.from_xml(
+            "tests/input_files/Type15-3.xml", ctx=DeckContext()
+        )
+        model.parameters["Logical_unit"] = 55
+        assert model.external_files[0].logical_unit == 55
+
+        model.external_files[0].logical_unit = 61
+        assert model.parameters["Logical_unit"].value.m == 61
+        block = parse(model._to_deck()).units[0]
+        assert block.parameters.values[1] == "61"
+        assert block.external_files[0].logical_unit == 61
+
+    def test_external_file_units_on_copy(self):
+        model = TrnsysModel.from_xml(
+            "tests/input_files/Type15-3.xml", ctx=DeckContext()
+        )
+        other = model.copy()
+        assert other.external_files[0].logical_unit == 31
+        other.external_files[0].logical_unit = 42
+        assert other.parameters["Logical_unit"].value.m == 42
+        assert model.parameters["Logical_unit"].value.m == 30
+        assert model.external_files[0].logical_unit == 30
+
+    def test_external_file_units_after_metadata_update(self):
+        from trnsystor.trnsysmodel import MetaData
+
+        model = TrnsysModel.from_xml("tests/input_files/Type9c.xml", ctx=DeckContext())
+        assert model.external_files[0].logical_unit == 30
+        model.update_meta(MetaData.from_xml("tests/input_files/Type15-3.xml"))
+        assert model.parameters["Logical_unit"].value.m == 31
+        assert model.external_files[0].logical_unit == 31
+
+    def test_standalone_external_file_unit(self):
+        from trnsystor.externalfile import ExternalFile
+
+        file = ExternalFile("Data?", "data.txt", [], "", "no", file_counter=iter([38]))
+        assert file.logical_unit == 38
+        file.logical_unit = 39
+        assert file.logical_unit == 39
 
     def test_get_external_file(self, weather_type):
         from trnsystor.externalfile import ExternalFile
