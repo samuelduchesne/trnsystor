@@ -654,6 +654,11 @@ class TrnsysModel(Component):
         of points of a Type14); it is implied by the number of variables. The
         answer is shared by the other roles that ask the same question.
 
+        If the deck implies different answers for parameters and inputs, a warning
+        is logged and each of them keeps the answer of its own count, so that no
+        value of the deck is lost. The roles without a count in the deck (outputs
+        and derivatives) then use the largest answer.
+
         Args:
             role (str): "parameter" or "input".
             count (int): The number of variables of the unit in the deck.
@@ -681,10 +686,14 @@ class TrnsysModel(Component):
         answer = max(0, -(-(count - n_fixed) // n_rows))
 
         _ = self.outputs, self.derivatives  # make sure their questions exist
+        shared_answer = answer
+        others = []
         for var in self._meta.variables.values():
-            if var._is_question and var.name == question:
+            if not (var._is_question and var.name == question):
+                continue
+            if var.role == role:
                 var_min, var_max = resolve_type(var.min), resolve_type(var.max)
-                if var.role == role and not var_min <= answer <= var_max:
+                if not var_min <= answer <= var_max:
                     log.warning(
                         'Unit %d: the answer to "%s" implied by the deck, %d, is '
                         "outside of the proforma's range [%g, %g]",
@@ -696,6 +705,25 @@ class TrnsysModel(Component):
                     )
                 # not set through the collection, which enforces that range
                 var.value = Quantity(answer, var.value.units)
+                var._deck_count = count
+            elif var._deck_count is None:
+                others.append(var)
+            elif int(var) != answer:
+                log.warning(
+                    'Unit %d: the deck implies different answers to "%s": '
+                    "%d from its %d %ss and %d from its %d %ss",
+                    self.unit_number,
+                    question,
+                    int(var),
+                    var._deck_count,
+                    var.role,
+                    answer,
+                    count,
+                    role,
+                )
+                shared_answer = max(shared_answer, int(var))
+        for var in others:
+            var.value = Quantity(shared_answer, var.value.units)
         self._invalidate_cache()
 
     def _to_deck(self):

@@ -64,7 +64,7 @@ class TestCycleQuestions:
         assert _parameter_values(model) == [float(v) for v in ISSUE_25_VALUES]
         assert model.parameters[4].name == "Time at point-2"
         assert model.parameters[5].name == "Value at point-2"
-        question = next(p for p in model.parameters.values() if p._is_question)
+        question = next(p for p in model.parameters.data.values() if p._is_question)
         assert int(question) == 16
         assert not caplog.records
 
@@ -148,3 +148,54 @@ class TestCycleQuestions:
         assert deck.models.iloc[1].inputs.size == 3
         assert [float(i) for i in deck.models.iloc[1].inputs.values()][:3] == [1, 2, 3]
         assert deck.models.iloc[2].inputs[0].predecessor.one_based_idx == 3
+
+    @pytest.mark.parametrize(
+        ("flags", "n_inputs", "conflict"),
+        [([0, 1, 0], 2, True), ([1], 3, True), ([0, 1, 0], 3, False)],
+    )
+    def test_question_shared_by_parameters_and_inputs(
+        self, tmp_path, caplog, flags, n_inputs, conflict
+    ):
+        """Parameters and inputs both keep every value, even if they disagree."""
+        question = "How many inputs should be integrated?"
+        cycle = (
+            "<cycle><role>parameter</role><firstRow>1</firstRow><lastRow>2</lastRow>"
+            "<cycles><cycle><role>parameter</role><firstRow>2</firstRow>"
+            f"<lastRow>2</lastRow><cycles/><question>{question}</question>"
+            "<minSize>1</minSize><maxSize>100</maxSize></cycle></cycles>"
+            "<minSize>1</minSize><maxSize>50</maxSize></cycle>"
+        )
+        xml = Path(INPUT_FILES, "TYPE24.xml").read_text(encoding="utf-8")
+        assert "</variables><cycles>" in xml
+        (tmp_path / "Type24.xml").write_text(
+            xml.replace("</variables><cycles>", f"</variables><cycles>{cycle}"),
+            encoding="utf-8",
+        )
+        parameters = [24, *flags]
+        initial_values = list(range(1, n_inputs + 1))
+        body = "\n".join(
+            [
+                f"PARAMETERS {len(parameters)}",
+                *map(str, parameters),
+                f"INPUTS {n_inputs}",
+                " ".join(["0,0"] * n_inputs),
+                " ".join(map(str, initial_values)),
+            ]
+        )
+        with caplog.at_level(logging.WARNING):
+            deck = Deck.loads(_unit_deck(24, body), proforma_root=tmp_path)
+
+        model = deck.models.iloc[1]
+        assert _parameter_values(model) == parameters
+        inputs = [i for i in model.inputs.data.values() if not i._is_question]
+        assert [float(i) for i in inputs] == initial_values
+        outputs = [o for o in model.outputs.data.values() if not o._is_question]
+        assert len(outputs) == max(len(flags), n_inputs)
+        if conflict:
+            assert (
+                f'Unit 1: the deck implies different answers to "{question}": '
+                f"{len(flags)} from its {len(parameters)} parameters and "
+                f"{n_inputs} from its {n_inputs} inputs"
+            ) in caplog.text
+        else:
+            assert not caplog.records
