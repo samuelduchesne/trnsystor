@@ -117,6 +117,28 @@ def test_numeric_sink_keeps_input_with_custom_initial_value(tmp_path):
     assert _input_rows(sink)[0] == len(_initial_rows(sink)) == 3
 
 
+def test_type_with_same_proforma_shape_is_not_trimmed(tmp_path):
+    """A parameter of an unknown type may repeat the number of inputs."""
+    xml = Path(f"{INPUT_FILES}/Type25c.xml").read_text()
+    path = tmp_path / "Type225.xml"
+    path.write_text(xml.replace("<type>25</type>", "<type>225</type>", 1))
+    sink = TrnsysModel.from_xml(path)
+    sink.inputs[PRINTER_QUESTION] = 6
+
+    assert sink.type_number == 225
+    assert _input_rows(sink) == (6, ["0,0"] * 6)
+    assert len(_initial_rows(sink)) == 6
+
+
+def test_type_number_of_printer_loaded_from_deck():
+    text = str(Deck("test", models=[_model("Type25c.xml", PRINTER_QUESTION, 4)]))
+    (printer,) = Deck.loads(text, proforma_root=INPUT_FILES).models
+    printer.inputs[PRINTER_QUESTION] = 4
+
+    assert printer.type_number == 25
+    assert _input_rows(printer)[0] == 1
+
+
 def test_minimum_size_does_not_count_fixed_inputs(tmp_path):
     xml = Path(f"{INPUT_FILES}/Type25c.xml").read_text()
     variable = xml[xml.index("<variable>") : xml.index("</variable>")] + "</variable>"
