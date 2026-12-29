@@ -522,14 +522,8 @@ class TrnsysModel(Component):
         }
         # repeat cycle variables n times
         for cycle in cycles.values():
-            idxs = cycle.idxs
-            # get list of variables that are not cycles
-            items = [
-                output_dict.get(id(key))
-                for key in [
-                    [i for i in output_dict.values() if not i._iscycle][i] for i in idxs
-                ]
-            ]
+            bases = [v for v in output_dict.values() if not v._iscycle]
+            items = [bases[i] for i in cycle.idxs]
             if cycle.is_question:
                 n_times = []
                 for sub_cycle in cycle.cycles:
@@ -589,61 +583,49 @@ class TrnsysModel(Component):
                     )
                     for cycle in cycle.cycles
                 ]
-            item: TypeVariable
-            mydict = {
-                key: self._meta.variables.pop(key)
-                for key in dict(
-                    filter(
-                        lambda kv: kv[1].role == type_ and kv[1]._iscycle,
-                        self._meta.variables.items(),
-                    )
-                )
-            }
-            # pop output_dict items
-            [
-                output_dict.pop(key)
-                for key in dict(
-                    filter(
-                        lambda kv: kv[1].role == type_ and kv[1]._iscycle,
-                        self._meta.variables.items(),
-                    )
-                )
-            ]
-            # make sure to cycle through all possible items
-            items_list = list(
-                zip(items, itertools.cycle(n_times))
-                if len(items) > len(n_times)
-                else zip(itertools.cycle(items), n_times)
-            )
-            for item_or_none, n_time in items_list:
-                assert item_or_none is not None
-                item = item_or_none
-                item._iscyclebase = True
-                basename = str(item.name)
-                item_base = self._meta.variables.get(id(item))
-                for n, _ in enumerate(range(int(n_time)), start=1):
-                    existing = next(
-                        (
-                            key
-                            for key, value in mydict.items()
-                            if value.name == basename + f"-{n}"
-                        ),
-                        None,
-                    )
-                    if existing is not None:
-                        item = mydict.get(existing, item_base.copy())
-                    else:
-                        item = item_base.copy() if item_base else item
-                    assert item is not None
-                    item._iscyclebase = False  # return it back to False
-                    if item._iscycle:
-                        self._meta.variables.update({id(item): item})
-                    else:
-                        item.name = str(basename) + f"-{n}"
-                        if item.order is not None:
-                            item.order += 1 if n_time > 1 else 0
-                        item._iscycle = True
-                        self._meta.variables.update({id(item): item})
+            previous = {}
+            for key, var in list(self._meta.variables.items()):
+                if var.role == type_ and var._iscycle:
+                    previous[var.name] = self._meta.variables.pop(key)
+
+            for base in items:
+                base._iscyclebase = True
+
+            grouped = type_ == "parameter" and cycle.is_question and len(n_times) == 1
+            for base, n, order in self._cycle_rows(items, n_times, grouped):
+                name = f"{base.name}-{n}"
+                item = previous.get(name)
+                if item is None:
+                    item = base.copy()
+                    item.name = name
+                    item._iscyclebase = False
+                    item._iscycle = True
+                    item.order = order
+                self._meta.variables[id(item)] = item
+
+    @staticmethod
+    def _cycle_rows(items, n_times, grouped):
+        """Yield the base variable, repetition number and sort order of each row."""
+        if grouped:
+            # Type14h repeats (time, value) together. Insert each extra
+            # group at the last row's order so the stable sort keeps the
+            # pairs together, ahead of any trailing fixed parameters.
+            for n in range(1, int(n_times[0]) + 1):
+                for base in items:
+                    yield base, n, base.order if n == 1 else items[-1].order
+            return
+
+        pairs = (
+            zip(items, itertools.cycle(n_times))
+            if len(items) > len(n_times)
+            else zip(itertools.cycle(items), n_times)
+        )
+        for base, count in pairs:
+            order = base.order
+            if count > 1 and order is not None:
+                order += 1
+            for n in range(1, int(count) + 1):
+                yield base, n, order
 
     def _to_deck(self):
         """Return deck representation of self."""

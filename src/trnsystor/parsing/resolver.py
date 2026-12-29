@@ -49,9 +49,10 @@ from trnsystor.statement import (
     Width,
 )
 from trnsystor.trnsysmodel import TrnsysModel
-from trnsystor.utils import find_closest, get_rgb_from_int
+from trnsystor.utils import find_closest, get_rgb_from_int, standardize_name
 
 if TYPE_CHECKING:
+    from trnsystor.collections.parameter import ParameterCollection
     from trnsystor.component import Component
     from trnsystor.deck import Deck
     from trnsystor.parsing.tokens import (
@@ -199,6 +200,28 @@ def _build_components(
         _build_user_constants_block(uc_block, dck, ctx)
 
 
+def _implicit_parameters(
+    component: TrnsysModel, count: int
+) -> ParameterCollection | None:
+    """Expand a single question-driven cycle before reading the deck values."""
+    cycles = [c for c in component._meta.cycles if c.role == "parameter"]
+    if len(cycles) != 1 or not cycles[0].is_question or len(cycles[0].cycles) != 1:
+        return None
+
+    cycle = cycles[0]
+    width = len(cycle.idxs)
+    if not width:
+        return None
+
+    group = cycle.cycles[0]
+    params = component.parameters
+    fixed = sum(not p._iscycle and not p._is_question for p in params.values())
+    repeats, remainder = divmod(count - fixed, width)
+    if not remainder and int(group.minSize) <= repeats <= int(group.maxSize):
+        params[standardize_name(group.question)] = repeats
+    return component.parameters
+
+
 def _build_unit(
     ub: ParsedUnitBlock,
     dck: Deck,
@@ -237,9 +260,16 @@ def _build_unit(
 
     # Apply parameter values
     if ub.parameters and component._meta and component._meta.variables:
-        for i, val in enumerate(ub.parameters.values):
+        values = ub.parameters.values
+        params = _implicit_parameters(component, len(values))
+        if params is not None:
+            # The Studio question itself never consumes a deck value.
+            values = values[: params.size]
+        for i, val in enumerate(values):
             with contextlib.suppress(ValueError, KeyError, IndexError):
-                component.parameters[i] = float(val)
+                # Explicit cycle lengths can change as parameters are assigned.
+                target = component.parameters if params is None else params
+                target[i] = float(val)
 
     dck.update_models(component)
 
