@@ -82,8 +82,11 @@ class TypeVariable:
         """
         super().__init__()
         self._is_question = False
+        # number of variables in the deck that a question was answered from
+        self._deck_count: int | None = None
         self._iscycle = False
         self._iscyclebase = False
+        self._cycle_key: tuple | None = None  # position within a repeated cycle
         self._idx: int | None = None  # precomputed index
         self.order = order
         self.name = name
@@ -174,6 +177,15 @@ class TypeVariable:
             if attr in ["order"]:
                 self.__setattr__(attr, int(value))
 
+    @property
+    def _sort_key(self):
+        """Key sorting the variables of a role as they appear in the deck.
+
+        The rows of a cycle are repeated together (t1, v1, t2, v2, ...) where the
+        first of those rows stands in the proforma.
+        """
+        return self._cycle_key or (self.order, 0, self.order)
+
     def copy(self):
         """TypeVariable: Make a copy of :attr:`self`."""
         new_self = copy.copy(self)
@@ -238,7 +250,7 @@ class TypeVariable:
                     and variables[kv]._iscyclebase is False,
                     variables,
                 ),
-                key=lambda key: variables[key].order,
+                key=lambda key: variables[key]._sort_key,
             )
             if not variables[attr]._iscyclebase
         )
