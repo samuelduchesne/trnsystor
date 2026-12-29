@@ -395,7 +395,7 @@ class TrnsysModel(Component):
         model._cache["inputs"] = model._get_inputs()
         model._cache["outputs"] = model._get_outputs()
         model._cache["parameters"] = model._get_parameters()
-        model._link_external_files(model._cache["parameters"])
+        model._link_external_files()
         model._cache["external_files"] = model._get_external_files()
 
         return model
@@ -478,28 +478,28 @@ class TrnsysModel(Component):
         else:
             return ExternalFileCollection()  # return empty collection
 
-    def _link_external_files(self, parameters):
-        """Link each external file to the parameter that holds its logical unit.
-
-        Args:
-            parameters (ParameterCollection): The parameters of self, with cycles
-                resolved: the base variable of a cycle is not a parameter.
-        """
-        linked = {}
+    def _link_external_files(self):
+        """Link each external file to the parameter that holds its logical unit."""
+        linked = set()
         for file in (self._meta.external_files or {}).values():
             if not file.parameter:
                 continue
-            variable = next(
-                (p for p in parameters.values() if p.name.strip() == file.parameter),
+            # The base variable of a cycle is not one of the parameters.
+            key = next(
+                (
+                    key
+                    for key, parameter in self.parameters.items()
+                    if parameter.name.strip() == file.parameter
+                ),
                 None,
             )
-            if variable is None:
+            if key is None:
                 problem = "does not exist or is repeated by a cycle"
-            elif id(variable) in linked:
+            elif key in linked:
                 problem = "already holds the logical unit of another file"
             else:
-                linked[id(variable)] = file
-                file._link(variable)
+                linked.add(key)
+                file._link(self, key)
                 continue
             logging.getLogger(__name__).warning(
                 "%s: parameter '%s', designated for the logical unit of the external "
@@ -514,12 +514,13 @@ class TrnsysModel(Component):
     def _renew_logical_units(self):
         """Allocate new logical units, since each one can only refer to one file.
 
-        Units that were not allocated (disabled files, equations) are kept.
+        Units that were not allocated (disabled files, equations) are kept, as well
+        as invalid ones, which are only reported when writing the deck.
         """
         if self._meta is None:
             return
         for file in self.external_files.values():
-            if not file._is_symbolic and file.logical_unit > 0:
+            if not file._is_symbolic and (file._evaluate_logical_unit() or 0) > 0:
                 file.logical_unit = next(self._ctx.file_counter)
 
     def _get_ordered_filtered_types(self, class_name, store):
@@ -719,6 +720,8 @@ class TrnsysModel(Component):
         self._meta.cycles = type_cycles
         self._meta.special_cards = {id(var): var for var in special_cards}
 
+        self._invalidate_cache()
+
         tag = new_meta.external_files
         if tag:
             self._meta.external_files = ExternalFileCollection.from_dict(
@@ -731,7 +734,7 @@ class TrnsysModel(Component):
                     }
                 }
             )
-            self._link_external_files(self._get_parameters())
+            self._link_external_files()
 
     def plot(self, show=True):
         """Plot the model.

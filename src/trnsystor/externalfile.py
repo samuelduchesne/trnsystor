@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 import operator
 from pathlib import Path
 from typing import Any
@@ -55,7 +56,9 @@ class ExternalFile:
             from trnsystor.context import _default_context
 
             file_counter = _default_context.file_counter
-        self._variable: Any = None  # the Parameter holding the logical unit, if linked
+        # The model and the key of the parameter holding the logical unit, if linked
+        self._model: Any = None
+        self._key: str | None = None
         self._logical_unit = next(file_counter)
 
         self.value = self.default
@@ -76,7 +79,7 @@ class ExternalFile:
         if logical_unit is None:
             raise ValueError(
                 f"Parameter '{self.parameter}' holds the logical unit of an external "
-                f"file but its value, '{self._variable.value}', can't be evaluated "
+                f"file but its value, '{self._parameter_value}', can't be evaluated "
                 "to an integer, which the ASSIGN statement requires"
             )
         return logical_unit
@@ -90,35 +93,46 @@ class ExternalFile:
                 f"The logical unit must be an integer, not {type(value).__name__}. "
                 "To use an Equation, set it as the value of the designated parameter"
             ) from None
-        if self._variable is None:
+        if self._key is None:
             self._logical_unit = value
         else:
             # Not checked against the bounds of the proforma: some proformas cap
             # the logical unit at 999 and exclude the -1 used for "no file".
-            self._variable.value = Quantity(value, "dimensionless")
+            self._model.parameters[self._key].value = Quantity(value, "dimensionless")
 
-    def _evaluate_logical_unit(self):
-        """Return the logical unit, or None if it can't be evaluated."""
-        if self._variable is None:
-            return self._logical_unit
-        value = self._variable.value
-        try:
-            number = float(value.m if isinstance(value, Quantity) else value.equals_to)
-        except (AttributeError, TypeError, ValueError):
-            return None
-        return int(number) if number.is_integer() else None
+    @property
+    def _parameter_value(self):
+        """Value of the designated parameter, which can be replaced at any time."""
+        parameter = self._model.parameters[self._key]
+        return getattr(parameter, "value", parameter)
 
     @property
     def _is_symbolic(self):
         """True if the logical unit is held by an Equation or a Constant."""
-        return self._variable is not None and not isinstance(
-            self._variable.value, Quantity
-        )
+        return self._key is not None and not isinstance(self._parameter_value, Quantity)
 
-    def _link(self, variable):
-        """Store the logical unit in `variable`, the designated parameter."""
+    def _evaluate_logical_unit(self):
+        """Return the logical unit, or None if it can't be evaluated."""
+        if self._key is None:
+            return self._logical_unit
+        value = self._parameter_value
+        if isinstance(value, Quantity):
+            number = value.m
+        else:
+            number = getattr(value, "equals_to", None)
+        # Leave out the outputs of other models, which vary during the simulation.
+        if not isinstance(number, numbers.Real | str):
+            return None
+        try:
+            number = float(number)
+        except ValueError:
+            return None
+        return int(number) if number.is_integer() else None
+
+    def _link(self, model, key):
+        """Store the logical unit in the parameter `key` of `model`."""
         logical_unit = self.logical_unit
-        self._variable = variable
+        self._model, self._key = model, key
         self.logical_unit = logical_unit
 
     @classmethod

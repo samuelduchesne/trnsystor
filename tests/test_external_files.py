@@ -8,6 +8,8 @@ import pytest
 
 from trnsystor.context import DeckContext
 from trnsystor.deck import Deck
+from trnsystor.parsing.parser import parse
+from trnsystor.quantity import Quantity
 from trnsystor.statement import Equation
 from trnsystor.trnsysmodel import MetaData, TrnsysModel
 
@@ -105,7 +107,7 @@ def test_designated_parameter_in_a_cycle(tmp_path, ctx, caplog):
     tag = "<parameter>Slope of surface</parameter>"
     model = two_file_model(tmp_path, ctx, tag)
 
-    assert model.external_files[1]._variable is None
+    assert model.external_files[1]._key is None
     assert assigned_units(model) == ["30", "31"]
     assert "'Slope of surface'" in caplog.text
 
@@ -154,10 +156,13 @@ def test_parameter_set_to_equation_assigns_its_value(ctx):
     assert assigned_units(model) == ["45"]
 
 
-@pytest.mark.parametrize("expression", ["lu = other + 1", "lu = 45.5"])
-def test_parameter_set_to_unknown_equation(ctx, expression):
+@pytest.mark.parametrize("equals_to", ["other + 1", "45.5", None, "output"])
+def test_parameter_set_to_unknown_equation(ctx, equals_to):
     model = load("Type15-3", ctx)
-    model.parameters[LOGICAL_UNIT].value = Equation.from_expression(expression)
+    if equals_to == "output":
+        # Its current value is a number, but it varies during the simulation
+        equals_to = load("Type146", ctx).outputs[0]
+    model.parameters[LOGICAL_UNIT].value = Equation("lu", equals_to)
     Deck("test", models=[model], ctx=ctx).check_deck_integrity()
     model.copy()
     with pytest.raises(ValueError, match="'Logical unit'.*integer"):
@@ -185,10 +190,24 @@ def test_copy_gets_its_own_logical_unit(ctx):
     assert assigned_units(model) == ["30"]
 
 
+def test_copy_with_invalid_logical_unit(ctx):
+    model = load("Type15-3", ctx)
+    model.parameters[LOGICAL_UNIT].value = Quantity(45.5)
+    assert model.copy().parameters[LOGICAL_UNIT].value.m == 45.5
+
+
+def test_replacing_the_parameter_object(ctx):
+    model = load("Type15-3", ctx)
+    parameter = model.parameters[LOGICAL_UNIT].copy()
+    parameter.value = Quantity(45)
+    model.parameters[LOGICAL_UNIT] = parameter
+    assert written_parameter(model, "Logical unit") == "45"
+    assert assigned_units(model) == ["45"]
+
+
 def test_update_meta_links_new_files(ctx):
     model = load("Type15-3", ctx)
     model.update_meta(MetaData.from_xml(INPUT_FILES / "Type15-3.xml"))
-    model._invalidate_cache()
     assert assigned_units(model) == ["31"]
     assert written_parameter(model, "Logical unit") == "31"
 
@@ -253,6 +272,64 @@ def test_assign_wins_over_parameter(path, caplog):
         assert assigned_units(model) == [unit]
         assert written_parameter(model, "Logical unit") == unit
     assert caplog.text.count("does not match its ASSIGN statement") == 2
+
+
+def test_legacy_deck_with_other_defaults():
+    """The ASSIGN unit of the first model is the parameter of the second one."""
+    ctx = DeckContext()
+    models = [load(name, ctx) for name in ("Type107-simplified", *["Type15-3"] * 2)]
+    text = str(Deck("test", models=models, ctx=ctx))
+    text = re.sub(r"^30( +! \d+ Logical unit for)", r"20\1", text, flags=re.M)
+    text = re.sub(r"^3[12]( +! \d+ Logical unit)", r"30\1", text, flags=re.M)
+
+    deck = Deck.loads(text, proforma_root=INPUT_FILES)
+
+    assert [assigned_units(m) for m in deck.models] == [["30"], ["31"], ["32"]]
+
+
+def test_assign_before_its_unit(caplog):
+    """The parser attaches an ASSIGN statement to the unit that precedes it."""
+    deck = loads(
+        'ASSIGN "a.tm2" 30\n' + deck_block(1, 30, 'ASSIGN "b.tm2" 31'),
+        deck_block(2, 31, None),
+    )
+    assert [assigned_units(m) for m in deck.models] == [["30"], ["31"]]
+    assert "ASSIGN" not in caplog.text
+
+
+def test_misplaced_assign_is_not_applied(caplog):
+    deck = loads(deck_block(1, 30, 'ASSIGN "b.tm2" 99'), deck_block(2, "lu", None))
+    first, second = (assigned_units(m)[0] for m in deck.models)
+    assert first == "30"
+    assert second not in {"30", "99"}
+    assert "[99]" in caplog.text
+
+
+@pytest.mark.parametrize("first", [30, 31])
+def test_allocated_unit_avoids_the_parameters_of_later_units(first):
+    deck = loads(deck_block(1, "lu", None), deck_block(2, first, None))
+    units = [assigned_units(m)[0] for m in deck.models]
+    assert units[1] == str(first)
+    assert units[0] != units[1]
+    deck = loads(deck_block(1, first, None), deck_block(2, "lu", None))
+    units = [assigned_units(m)[0] for m in deck.models]
+    assert units[0] == str(first)
+    assert units[0] != units[1]
+
+
+@pytest.mark.parametrize(
+    ("payload", "path", "unit"),
+    [
+        ('"my file 1.tm2" 30', "my file 1.tm2", 30),
+        ("w.tm2 30 ! comment 5", "w.tm2", 30),
+        ("weather 2020.tm2 30", "weather 2020.tm2", 30),
+        ("weather 2020 30", "weather 2020", 30),
+    ],
+)
+def test_parse_assign(payload, path, unit):
+    (block,) = parse(f"UNIT 1 TYPE 15 W\nASSIGN {payload}\nEND\n").units
+    (file,) = block.external_files
+    assert (file.path, file.logical_unit) == (path, unit)
 
 
 def test_assign_wins_over_named_parameter():

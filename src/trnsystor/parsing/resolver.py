@@ -112,13 +112,7 @@ def resolve(
     dck = Deck(control_cards=cc, name=name, ctx=ctx, **deck_kwargs)
     _build_components(parsed, dck, proforma_root, ctx)
 
-    # Units may also come from parameters without a matching ASSIGN statement
-    reserved.update(
-        file.logical_unit
-        for model in dck.models
-        if isinstance(model, TrnsysModel) and model._meta is not None
-        for file in model.external_files.values()
-    )
+    _resolve_logical_units(parsed, dck, ctx, reserved)
 
     # Phase 3: Resolve connections (inputs referencing other units)
     _resolve_connections(parsed, dck)
@@ -253,64 +247,91 @@ def _build_unit(
             with contextlib.suppress(ValueError, KeyError, IndexError):
                 component.parameters[i] = float(val)
 
-    if component._meta is not None:
-        _apply_logical_units(component, ub)
-
     dck.update_models(component)
 
 
-def _apply_logical_units(component: TrnsysModel, ub: ParsedUnitBlock) -> None:
-    """Set the logical units of the external files of a component.
+def _resolve_logical_units(
+    parsed: ParsedDeck, dck: Deck, ctx: DeckContext, reserved: set[int]
+) -> None:
+    """Set the logical units of the external files of all components.
 
-    The ASSIGN statements win over the parameters, because they are what TRNSYS
-    opens the files with. They differ in decks saved by trnsystor<=1.5.0, where
-    the parameters always held the default of the proforma.
+    The parameters are right, unless they contradict the ASSIGN statements in the
+    way of decks saved by trnsystor<=1.5.0: these hold the default of the proforma
+    in the parameters, and the unit on the ASSIGN statements of the same UNIT.
+
+    Args:
+        parsed: The parsed intermediate representation.
+        dck: The deck, with its components.
+        ctx: Scoped context.
+        reserved: The logical units of the ASSIGN statements, never allocated by
+            `ctx`. Updated with those of the parameters.
     """
-    files = list(component.external_files.values())
-    if not files:
-        return
-
-    # Read the parameters again, regardless of the bounds of the proforma: they
-    # can exclude valid units, as well as the -1 used for "no file".
-    linked = {id(file._variable): file for file in files if file._variable is not None}
-    values = ub.parameters.values if ub.parameters else ()
-    for variable, value in zip(component.parameters.values(), values, strict=False):
-        if id(variable) in linked:
-            with contextlib.suppress(ValueError):
-                linked[id(variable)].logical_unit = int(float(value))
-
-    assigned = [file.logical_unit for file in ub.external_files]
-    in_use = [file.logical_unit for file in linked.values() if file.logical_unit > 0]
-    if len(set(in_use)) == len(in_use) and set(in_use) <= set(assigned):
-        # Consistent. What is left can only belong to files without a parameter.
-        assigned = [unit for unit in assigned if unit not in in_use]
-        files = [file for file in files if file._variable is None]
-    elif len(files) != len(assigned):
-        files = [file for file in files if file.logical_unit > 0]
-
-    if len(files) != len(assigned):
-        if files and assigned:
-            log.warning(
-                "%s: can't tell which external file each ASSIGN statement refers to. "
-                "Check the logical units %s.",
-                component,
-                assigned,
-            )
-        return
-
-    # Statements are written in the order of the external files.
-    for file, unit in zip(files, assigned, strict=True):
-        if file.logical_unit <= 0 or file.logical_unit == unit:
+    components = dck.models.iloc
+    declared = []  # files with a unit in the parameters of the deck
+    undeclared = []  # files that still have the unit allocated by `ctx`
+    pairs = []  # files and ASSIGN statements of the same UNIT, both in order
+    all_paired = True
+    for ub in parsed.units:
+        component = components.get(ub.unit.unit_number)
+        if not isinstance(component, TrnsysModel) or component._meta is None:
             continue
-        if file._variable is not None:
-            log.warning(
-                "%s: parameter '%s' does not match its ASSIGN statement. Using "
-                "logical unit %s of the ASSIGN statement.",
-                component,
-                file.parameter,
-                unit,
-            )
-        file.logical_unit = unit
+        files = list(component.external_files.values())
+        if not files:
+            continue
+        values = ub.parameters.values if ub.parameters else ()
+        raw = dict(zip(component.parameters, values, strict=False))
+        for file in files:
+            # Regardless of the bounds of the proforma, which can exclude valid
+            # units, as well as the -1 used for "no file".
+            try:
+                file.logical_unit = int(float(raw[file._key]))
+            except (KeyError, OverflowError, ValueError):
+                undeclared.append(file)
+            else:
+                declared.append(file)
+
+        units = [statement.logical_unit for statement in ub.external_files]
+        if len(units) != len(files):
+            files = [file for file in files if file.logical_unit > 0]
+        all_paired = all_paired and len(units) == len(files)
+        pairs += [
+            (component, file, unit)
+            for file, unit in zip(files, units, strict=False)
+            if file.logical_unit > 0
+        ]
+
+    in_use = [file.logical_unit for file in declared if file.logical_unit > 0]
+    consistent = (
+        not undeclared
+        and len(set(in_use)) == len(in_use)
+        and reserved.issuperset(in_use)
+    )
+    if consistent:
+        return
+
+    if all_paired:
+        for component, file, unit in pairs:
+            if file in declared and file.logical_unit != unit:
+                log.warning(
+                    "%s: parameter '%s' does not match its ASSIGN statement. Using "
+                    "logical unit %s of the ASSIGN statement.",
+                    component,
+                    file.parameter,
+                    unit,
+                )
+            file.logical_unit = unit
+        return
+
+    unknown = sorted({unit for _, _, unit in pairs}.difference(in_use))
+    if unknown:
+        log.warning(
+            "Can't tell which external files are assigned to the logical units %s, "
+            "as no parameter refers to them. Check the logical units of the deck.",
+            unknown,
+        )
+    reserved.update(in_use)
+    for file in undeclared:
+        file.logical_unit = next(ctx.file_counter)
 
 
 def _build_equation_block(

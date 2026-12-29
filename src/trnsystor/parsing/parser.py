@@ -66,7 +66,7 @@ class _State(Enum):
 _UNIT_RE = re.compile(r"(\d+)\s+(?:type\s+)?(\d+)\s*(.*)", re.IGNORECASE)
 
 # Regex for ASSIGN payload: '"path" logical_unit' or 'path logical_unit'
-_ASSIGN_RE = re.compile(r'(?:"+([^"]+)"+|([^\s"]+))\s+(\d+)')
+_ASSIGN_RE = re.compile(r'(?:"+([^"]+)"+|([^"]+?)(?=\s+\d+\s*(?:!.*)?$))\s+(\d+)')
 
 
 def parse(text: str) -> ParsedDeck:
