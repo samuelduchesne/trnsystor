@@ -91,6 +91,25 @@ def test_file_without_designated_parameter(tmp_path, ctx, tag):
     assert written_parameter(model, "Logical unit") == "30"
 
 
+def test_two_files_designating_the_same_parameter(tmp_path, ctx, caplog):
+    tag = "<parameter>Logical unit</parameter>"
+    model = two_file_model(tmp_path, ctx, tag)
+
+    assert assigned_units(model) == ["30", "31"]
+    assert written_parameter(model, "Logical unit") == "30"
+    assert "already holds the logical unit" in caplog.text
+
+
+def test_designated_parameter_in_a_cycle(tmp_path, ctx, caplog):
+    """The base of a cycle is not written: only its "-1", "-2"... copies are."""
+    tag = "<parameter>Slope of surface</parameter>"
+    model = two_file_model(tmp_path, ctx, tag)
+
+    assert model.external_files[1]._variable is None
+    assert assigned_units(model) == ["30", "31"]
+    assert "'Slope of surface'" in caplog.text
+
+
 def test_model_without_external_files_is_unchanged(ctx):
     load("Type15-3", ctx)
     model = load("Type146", ctx)
@@ -119,11 +138,30 @@ def test_setting_logical_unit_updates_parameter(ctx):
     assert assigned_units(model) == ["45"]
 
 
-def test_parameter_set_to_equation(ctx):
+@pytest.mark.parametrize("value", ["lu", 45.5, Equation("lu", "45")])
+def test_logical_unit_must_be_an_integer(ctx, value):
+    model = load("Type15-3", ctx)
+    with pytest.raises(TypeError, match="logical unit must be an integer"):
+        model.external_files[0].logical_unit = value
+    assert assigned_units(model) == ["30"]
+
+
+def test_parameter_set_to_equation_assigns_its_value(ctx):
+    """An ASSIGN statement needs a number, even if the parameter is a name."""
     model = load("Type15-3", ctx)
     model.parameters[LOGICAL_UNIT].value = Equation.from_expression("lu = 45")
     assert written_parameter(model, "Logical unit") == "lu"
-    assert assigned_units(model) == ["lu"]
+    assert assigned_units(model) == ["45"]
+
+
+@pytest.mark.parametrize("expression", ["lu = other + 1", "lu = 45.5"])
+def test_parameter_set_to_unknown_equation(ctx, expression):
+    model = load("Type15-3", ctx)
+    model.parameters[LOGICAL_UNIT].value = Equation.from_expression(expression)
+    Deck("test", models=[model], ctx=ctx).check_deck_integrity()
+    model.copy()
+    with pytest.raises(ValueError, match="'Logical unit'.*integer"):
+        model._to_deck()
 
 
 def test_link_survives_cache_invalidation(ctx):
@@ -155,7 +193,8 @@ def test_update_meta_links_new_files(ctx):
     assert written_parameter(model, "Logical unit") == "31"
 
 
-def deck_block(unit, logical_unit, assign=True):
+def deck_block(unit, logical_unit, assign='ASSIGN "w.tm2" {}'):
+    """Return a Type15-3 unit; `assign` is its ASSIGN line, if any."""
     lines = [
         f"UNIT {unit} TYPE 15 Weather",
         "*$UNIT_NAME Weather",
@@ -166,7 +205,7 @@ def deck_block(unit, logical_unit, assign=True):
         *("3", str(logical_unit), "5", "0.2", "0.7", "1", "1", "0", "0"),
     ]
     if assign:
-        lines += ["*** External files", f'ASSIGN "w{unit}.tm2" {logical_unit}']
+        lines += ["*** External files", assign.format(logical_unit)]
     return "\n".join(lines)
 
 
@@ -196,6 +235,72 @@ def test_models_added_to_loaded_deck_avoid_its_logical_units():
         (unit,) = assigned_units(load("Type15-3", deck._ctx))
         assert unit not in used
         used.add(unit)
+
+
+@pytest.mark.parametrize("assign", [None, "ASSIGN w1.tm2 {}"])
+def test_added_models_avoid_units_without_quoted_assign(assign):
+    deck = loads(deck_block(1, 32, assign), deck_block(2, 33, assign))
+    units = [assigned_units(load("Type15-3", deck._ctx))[0] for _ in range(4)]
+    assert not {"32", "33"} & set(units)
+
+
+@pytest.mark.parametrize("path", ['"w.tm2"', "w.tm2", '""Please select a file""'])
+def test_assign_wins_over_parameter(path, caplog):
+    """Decks saved by trnsystor<=1.5.0 have unit 30 in every parameter."""
+    deck = loads(*(deck_block(i, 30, f"ASSIGN {path} {29 + i}") for i in (1, 2, 3)))
+
+    for model, unit in zip(deck.models, ["30", "31", "32"], strict=True):
+        assert assigned_units(model) == [unit]
+        assert written_parameter(model, "Logical unit") == unit
+    assert caplog.text.count("does not match its ASSIGN statement") == 2
+
+
+def test_assign_wins_over_named_parameter():
+    deck = loads(deck_block(1, "lu", 'ASSIGN "w.tm2" 45'))
+    assert assigned_units(deck.models[0]) == ["45"]
+    assert written_parameter(deck.models[0], "Logical unit") == "45"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "assigned", "expected"),
+    [
+        ((30, 5), (31, 32), ["31", "32"]),  # trnsystor<=1.5.0
+        ((30, 31), (31, 32), ["31", "32"]),  # trnsystor<=1.5.0, partial overlap
+        ((41, 40), (40, 41), ["41", "40"]),  # consistent, in another order
+        ((41, -1), (41,), ["41"]),  # consistent, second file disabled
+        ((41, -1), (41, 42), ["41"]),  # a disabled file stays disabled
+        ((30, 31), (40,), ["30", "31"]),  # ambiguous: left as is
+    ],
+)
+def test_load_unit_with_two_files(tmp_path, ctx, parameters, assigned, expected):
+    tag = "<parameter>Tilted Surface Radiation Mode</parameter>"
+    two_file_model(tmp_path, ctx, tag)
+    block = deck_block(1, parameters[0], None).split("\n")
+    block[8] = str(parameters[1])
+    block += [f'ASSIGN "{unit}.txt" {unit}' for unit in assigned]
+    text = "VERSION 18\nSIMULATION 0 8760 1\n" + "\n".join(block) + "\nEND\n"
+
+    deck = Deck.loads(text, proforma_root=tmp_path)
+
+    assert assigned_units(deck.models[0]) == expected
+
+
+@pytest.mark.parametrize("name", ["Type15-3", "Type25c"])
+def test_disabled_file_survives_a_round_trip(ctx, name):
+    model = load(name, ctx)
+    model.external_files[0].logical_unit = -1
+    deck = Deck("test", models=[model], ctx=ctx)
+
+    (again,) = Deck.loads(str(deck), proforma_root=INPUT_FILES).models
+
+    assert written_parameter(again, "Logical unit") == "-1"
+    assert assigned_units(again) == []
+
+
+def test_out_of_bounds_message_with_infinite_bound(ctx):
+    model = load("Type15-3", ctx)
+    with pytest.raises(ValueError, match=r"10 .*<= value <= inf"):
+        model.parameters[LOGICAL_UNIT] = -1
 
 
 def test_no_assign_for_disabled_file():

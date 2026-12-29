@@ -65,8 +65,8 @@ class _State(Enum):
 # Regex for UNIT line payload: "2 TYPE 50 PV/T" or "2 50 PV/T"
 _UNIT_RE = re.compile(r"(\d+)\s+(?:type\s+)?(\d+)\s*(.*)", re.IGNORECASE)
 
-# Regex for ASSIGN payload: '"path" logical_unit'
-_ASSIGN_RE = re.compile(r'"([^"]+)"\s+(\d+)')
+# Regex for ASSIGN payload: '"path" logical_unit' or 'path logical_unit'
+_ASSIGN_RE = re.compile(r'(?:"+([^"]+)"+|([^\s"]+))\s+(\d+)')
 
 
 def parse(text: str) -> ParsedDeck:
@@ -289,7 +289,7 @@ class _Parser:
             m = _ASSIGN_RE.match(token.payload)
             if m and self._current_unit:
                 self._current_unit.external_files.append(
-                    ParsedExternalFile(m.group(1), int(m.group(2)), loc)
+                    ParsedExternalFile(m.group(1) or m.group(2), int(m.group(3)), loc)
                 )
 
         elif token.kind == TokenKind.LABELS:

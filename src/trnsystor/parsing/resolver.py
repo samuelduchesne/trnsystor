@@ -112,6 +112,14 @@ def resolve(
     dck = Deck(control_cards=cc, name=name, ctx=ctx, **deck_kwargs)
     _build_components(parsed, dck, proforma_root, ctx)
 
+    # Units may also come from parameters without a matching ASSIGN statement
+    reserved.update(
+        file.logical_unit
+        for model in dck.models
+        if isinstance(model, TrnsysModel) and model._meta is not None
+        for file in model.external_files.values()
+    )
+
     # Phase 3: Resolve connections (inputs referencing other units)
     _resolve_connections(parsed, dck)
 
@@ -245,7 +253,64 @@ def _build_unit(
             with contextlib.suppress(ValueError, KeyError, IndexError):
                 component.parameters[i] = float(val)
 
+    if component._meta is not None:
+        _apply_logical_units(component, ub)
+
     dck.update_models(component)
+
+
+def _apply_logical_units(component: TrnsysModel, ub: ParsedUnitBlock) -> None:
+    """Set the logical units of the external files of a component.
+
+    The ASSIGN statements win over the parameters, because they are what TRNSYS
+    opens the files with. They differ in decks saved by trnsystor<=1.5.0, where
+    the parameters always held the default of the proforma.
+    """
+    files = list(component.external_files.values())
+    if not files:
+        return
+
+    # Read the parameters again, regardless of the bounds of the proforma: they
+    # can exclude valid units, as well as the -1 used for "no file".
+    linked = {id(file._variable): file for file in files if file._variable is not None}
+    values = ub.parameters.values if ub.parameters else ()
+    for variable, value in zip(component.parameters.values(), values, strict=False):
+        if id(variable) in linked:
+            with contextlib.suppress(ValueError):
+                linked[id(variable)].logical_unit = int(float(value))
+
+    assigned = [file.logical_unit for file in ub.external_files]
+    in_use = [file.logical_unit for file in linked.values() if file.logical_unit > 0]
+    if len(set(in_use)) == len(in_use) and set(in_use) <= set(assigned):
+        # Consistent. What is left can only belong to files without a parameter.
+        assigned = [unit for unit in assigned if unit not in in_use]
+        files = [file for file in files if file._variable is None]
+    elif len(files) != len(assigned):
+        files = [file for file in files if file.logical_unit > 0]
+
+    if len(files) != len(assigned):
+        if files and assigned:
+            log.warning(
+                "%s: can't tell which external file each ASSIGN statement refers to. "
+                "Check the logical units %s.",
+                component,
+                assigned,
+            )
+        return
+
+    # Statements are written in the order of the external files.
+    for file, unit in zip(files, assigned, strict=True):
+        if file.logical_unit <= 0 or file.logical_unit == unit:
+            continue
+        if file._variable is not None:
+            log.warning(
+                "%s: parameter '%s' does not match its ASSIGN statement. Using "
+                "logical unit %s of the ASSIGN statement.",
+                component,
+                file.parameter,
+                unit,
+            )
+        file.logical_unit = unit
 
 
 def _build_equation_block(

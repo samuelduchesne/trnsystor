@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import operator
 from pathlib import Path
+from typing import Any
 
 from bs4 import Tag
 
 from trnsystor.quantity import Quantity
-from trnsystor.statement import Constant, Equation
 
 
 class ExternalFile:
@@ -54,7 +55,7 @@ class ExternalFile:
             from trnsystor.context import _default_context
 
             file_counter = _default_context.file_counter
-        self._variable = None  # the Parameter holding the logical unit, if linked
+        self._variable: Any = None  # the Parameter holding the logical unit, if linked
         self._logical_unit = next(file_counter)
 
         self.value = self.default
@@ -64,22 +65,55 @@ class ExternalFile:
         """The logical unit of the file, as written on the ASSIGN statement.
 
         Once linked to its designated parameter, the value of that parameter *is*
-        the logical unit: setting one sets the other. It is a str (the name) if the
-        parameter is set to an Equation or a Constant.
+        the logical unit: setting one sets the other. A value below 1 (typically
+        -1) means that the file is not used.
+
+        Raises:
+            ValueError: If the parameter is set to an Equation or a Constant that
+                is not simply an integer.
         """
-        if self._variable is None:
-            return self._logical_unit
-        value = self._variable.value
-        return value.name if isinstance(value, Equation | Constant) else int(value.m)
+        logical_unit = self._evaluate_logical_unit()
+        if logical_unit is None:
+            raise ValueError(
+                f"Parameter '{self.parameter}' holds the logical unit of an external "
+                f"file but its value, '{self._variable.value}', can't be evaluated "
+                "to an integer, which the ASSIGN statement requires"
+            )
+        return logical_unit
 
     @logical_unit.setter
     def logical_unit(self, value):
+        try:
+            value = operator.index(value)
+        except TypeError:
+            raise TypeError(
+                f"The logical unit must be an integer, not {type(value).__name__}. "
+                "To use an Equation, set it as the value of the designated parameter"
+            ) from None
         if self._variable is None:
             self._logical_unit = value
         else:
             # Not checked against the bounds of the proforma: some proformas cap
             # the logical unit at 999 and exclude the -1 used for "no file".
             self._variable.value = Quantity(value, "dimensionless")
+
+    def _evaluate_logical_unit(self):
+        """Return the logical unit, or None if it can't be evaluated."""
+        if self._variable is None:
+            return self._logical_unit
+        value = self._variable.value
+        try:
+            number = float(value.m if isinstance(value, Quantity) else value.equals_to)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return int(number) if number.is_integer() else None
+
+    @property
+    def _is_symbolic(self):
+        """True if the logical unit is held by an Equation or a Constant."""
+        return self._variable is not None and not isinstance(
+            self._variable.value, Quantity
+        )
 
     def _link(self, variable):
         """Store the logical unit in `variable`, the designated parameter."""

@@ -142,11 +142,11 @@ class Deck:
             )
 
         logical_units = Counter(
-            file.logical_unit
+            unit
             for model in self.models
             if isinstance(model, TrnsysModel)
             for file in model.external_files.values()
-            if isinstance(file.logical_unit, str) or file.logical_unit > 0
+            if (unit := file._evaluate_logical_unit()) is not None and unit > 0
         )
         shared = [str(unit) for unit, n in logical_units.items() if n > 1]
         if shared:

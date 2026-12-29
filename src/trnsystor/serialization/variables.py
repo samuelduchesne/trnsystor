@@ -141,7 +141,7 @@ def serialize_external_files(obj: ExternalFileCollection) -> str:
     v_ = [
         ("ASSIGN", f'"{ext_file.value}"', ext_file.logical_unit)
         for ext_file in obj.values()
-        if isinstance(ext_file.logical_unit, str) or ext_file.logical_unit > 0
+        if ext_file.logical_unit > 0
     ]
     if v_:
         head = "*** External files\n"
