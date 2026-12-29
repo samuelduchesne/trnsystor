@@ -3,6 +3,7 @@
 import collections
 import copy
 import itertools
+import logging
 from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
@@ -19,10 +20,14 @@ from trnsystor.collections.parameter import ParameterCollection
 from trnsystor.collections.specialcards import SpecialCardsCollection
 from trnsystor.component import Component
 from trnsystor.externalfile import ExternalFile
+from trnsystor.quantity import Quantity
 from trnsystor.specialcard import SpecialCard
 from trnsystor.studio import StudioHeader
 from trnsystor.typecycle import TypeCycle
 from trnsystor.typevariable import Derivative, Input, Output, Parameter, TypeVariable
+from trnsystor.utils import resolve_type
+
+log = logging.getLogger(__name__)
 
 
 class MetaData:
@@ -184,10 +189,8 @@ class MetaData:
                 passed to the constructor.
         """
         if kwargs:
-            import logging
-
             tag_names = ", ".join(kwargs.keys())
-            logging.getLogger(__name__).warning(
+            log.warning(
                 "Unknown tags detected in proforma: %s. "
                 "These tags will be ignored. If this causes issues, "
                 "please report it at https://github.com/samuelduchesne/trnsystor/issues",
@@ -492,7 +495,7 @@ class TrnsysModel(Component):
             (attr, self._meta[store][attr])
             for attr in sorted(
                 self._get_filtered_types(class_name, store),
-                key=lambda key: self._meta[store][key].order,
+                key=lambda key: self._meta[store][key]._sort_key,
             )
         )
 
@@ -609,13 +612,13 @@ class TrnsysModel(Component):
                     )
                 )
             ]
-            # make sure to cycle through all possible items
-            items_list = list(
-                zip(items, itertools.cycle(n_times))
-                if len(items) > len(n_times)
-                else zip(itertools.cycle(items), n_times)
-            )
-            for item_or_none, n_time in items_list:
+            # the rows of a sub-cycle share its size and are repeated together
+            items_iter = iter(items)
+            items_list = []
+            for sub_cycle, n_time in zip(cycle.cycles, n_times, strict=False):
+                rows = list(itertools.islice(items_iter, sub_cycle.n_rows))
+                items_list.extend((row, n_time, rows[0]) for row in rows)
+            for item_or_none, n_time, first_row in items_list:
                 assert item_or_none is not None
                 item = item_or_none
                 item._iscyclebase = True
@@ -640,10 +643,60 @@ class TrnsysModel(Component):
                         self._meta.variables.update({id(item): item})
                     else:
                         item.name = str(basename) + f"-{n}"
-                        if item.order is not None:
-                            item.order += 1 if n_time > 1 else 0
+                        item._cycle_key = (first_row.order, n, item.order)
                         item._iscycle = True
                         self._meta.variables.update({id(item): item})
+
+    def _answer_cycle_question(self, role, count):
+        """Answer the cycle question of *role* so that it holds *count* variables.
+
+        Decks don't store the answer to a proforma ``<question>`` (e.g. the number
+        of points of a Type14); it is implied by the number of variables. The
+        answer is shared by the other roles that ask the same question.
+
+        Args:
+            role (str): "parameter" or "input".
+            count (int): The number of variables of the unit in the deck.
+        """
+        sub_cycles = [
+            sub_cycle
+            for cycle in self._meta.cycles
+            if cycle.role == role and cycle.is_question
+            for sub_cycle in cycle.cycles
+        ]
+        questions = {sub_cycle.question for sub_cycle in sub_cycles}
+        if len(questions) != 1:
+            return  # nothing to infer, or more than one unknown
+        question = questions.pop()
+
+        collection = self.parameters if role == "parameter" else self.inputs
+        n_rows = sum(sub_cycle.n_rows for sub_cycle in sub_cycles)
+        current = next(
+            int(var)
+            for var in collection.data.values()
+            if var._is_question and var.name == question
+        )
+        n_fixed = collection.size - n_rows * current
+        # round up: an incomplete cycle must not drop the values it does have
+        answer = max(0, -(-(count - n_fixed) // n_rows))
+
+        _ = self.outputs, self.derivatives  # make sure their questions exist
+        for var in self._meta.variables.values():
+            if var._is_question and var.name == question:
+                var_min, var_max = resolve_type(var.min), resolve_type(var.max)
+                if var.role == role and not var_min <= answer <= var_max:
+                    log.warning(
+                        'Unit %d: the answer to "%s" implied by the deck, %d, is '
+                        "outside of the proforma's range [%g, %g]",
+                        self.unit_number,
+                        question,
+                        answer,
+                        var_min,
+                        var_max,
+                    )
+                # not set through the collection, which enforces that range
+                var.value = Quantity(answer, var.value.units)
+        self._invalidate_cache()
 
     def _to_deck(self):
         """Return deck representation of self."""

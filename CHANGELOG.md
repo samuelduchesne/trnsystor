@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Loading a deck with units whose number of parameters or inputs is implied by a proforma question (such as Type14 forcing functions, or the inputs of printers) now keeps every value, in order. Previously a value was mistaken for the answer to the question, which corrupted the parameters (#25).
+- Parameters, inputs, outputs and derivatives that repeat together are written in the order TRNSYS expects (`Time at point-1`, `Value at point-1`, `Time at point-2`, …) and no longer mix with the variables that follow them. This changes the generated deck of models such as Type4a, Type9c, Type14h, Type15, Type158 and Type647 when they repeat more than once (#25).
+- Loading a deck logs a warning when a parameter value can't be set, or when a unit has a different number of parameters or inputs than its proforma, instead of ignoring it (#25).
+
 ## [1.5.0] - 2026-10-25
 
 ### Added
