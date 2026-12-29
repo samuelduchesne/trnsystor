@@ -99,7 +99,7 @@ class VariableCollection(collections.UserDict):
             and var.model is not None
             and hasattr(var.model, "_invalidate_cache")
         ):
-            var.model._invalidate_cache()
+            var.model._invalidate_cache(var)
 
     def __str__(self) -> str:
         """Return Deck representation."""

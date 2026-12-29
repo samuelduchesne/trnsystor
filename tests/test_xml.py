@@ -157,6 +157,20 @@ class TestTrnsysModel:
             "Auxiliary heater mode",
         ]
 
+    @pytest.mark.parametrize("n_nodes", [5, 15])
+    def test_resize_cycle_of_copy(self, pipe_type, n_nodes):
+        """The cycles of a copy can be resized, independently of the original."""
+        size = pipe_type.parameters.size
+        n_default = int(pipe_type.parameters["Number_of_Radial_Soil_Nodes"])
+        pipe_type.parameters["Radial_Distance_of_Node_1"] = 0.5
+        new = pipe_type.copy()
+        new.parameters["Number_of_Radial_Soil_Nodes"] = n_nodes
+
+        assert new.parameters.size == size - n_default + n_nodes
+        assert float(new.parameters["Radial_Distance_of_Node_1"]) == 0.5
+        assert all(p.model is new for p in new.parameters.values())
+        assert pipe_type.parameters.size == size
+
     def test_unknown_tag_warns(self, tank_type, caplog):
         """Unknown tags in a proforma should log a warning, not block."""
         import logging

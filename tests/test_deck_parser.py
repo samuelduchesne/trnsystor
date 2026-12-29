@@ -5,6 +5,7 @@ import pytest
 
 from trnsystor.deck import Deck
 from trnsystor.parsing.parser import parse
+from trnsystor.trnsysmodel import TrnsysModel
 
 INPUT_FILES = "tests/input_files"
 
@@ -226,3 +227,56 @@ class TestCycleQuestions:
         with caplog.at_level(logging.WARNING):
             Deck.loads(_unit_deck(9, body), proforma_root=tmp_path)
         assert 'Unit 1: can\'t infer the answer to "How many modes?"' in caplog.text
+
+    @pytest.mark.parametrize("keyword", ["PARAMETERS", "INPUTS"])
+    def test_cycles_are_not_resolved_for_each_value(self, monkeypatch, keyword):
+        """The number of cycle resolutions doesn't grow with the deck's values."""
+        n_calls = 0
+        resolve_cycles = TrnsysModel._resolve_cycles
+
+        def spy(*args):
+            nonlocal n_calls
+            n_calls += 1
+            return resolve_cycles(*args)
+
+        monkeypatch.setattr(TrnsysModel, "_resolve_cycles", spy)
+
+        def count_calls(n_values):
+            nonlocal n_calls
+            n_calls = 0
+            if keyword == "PARAMETERS":
+                deck = _loads(_type14(["1"] * n_values))
+            else:
+                body = [f"INPUTS {n_values}", *["0,0"] * n_values, *["1"] * n_values]
+                deck = _loads(_unit_deck(25, "\n".join(body)))
+            model = deck.models.iloc[1]
+            assert getattr(model, keyword.lower()).size == n_values
+            return n_calls
+
+        assert count_calls(100) == count_calls(10)
+
+    @pytest.mark.parametrize("last_row", [1, 2])
+    def test_empty_cycle_rows(self, tmp_path, last_row):
+        """A cycle whose lastRow is before its firstRow repeats nothing."""
+        xml = Path(INPUT_FILES, "Type14h.xml").read_text(encoding="utf-8")
+        first, sep, second = xml.partition("<firstRow>3</firstRow>")
+        assert sep
+        second = second.replace(
+            "<lastRow>4</lastRow>", f"<lastRow>{last_row}</lastRow>", 1
+        )
+        (tmp_path / "Type14h.xml").write_text(first + sep + second, encoding="utf-8")
+        deck = Deck.loads(_type14(["0", "1", "2", "3"]), proforma_root=tmp_path)
+        assert _parameter_values(deck.models.iloc[1]) == [0, 1, 2, 3]
+
+    def test_type4_keeps_heater_settings(self):
+        """The parameters after the node heights are not shifted."""
+        tank = ["1", "0.5", "4.19", "1000", "3"]
+        heights = ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"]
+        heater = ["2", "1", "3", "60", "4", "9000", "5", "6", "65", "7", "8000"]
+        values = [*tank, *heights, *heater, "0", "21", "99"]
+        body = "\n".join(["*$MODEL Type4a.tmf", f"PARAMETERS {len(values)}", *values])
+        model = _loads(_unit_deck(4, body)).models.iloc[1]
+        assert _parameter_values(model) == [float(v) for v in values]
+        assert float(model.parameters["Height_of_node_6"]) == 0.6
+        assert float(model.parameters["Set_point_temperature_for_element_1"]) == 60
+        assert float(model.parameters["Maximum_heating_rate_of_element_2"]) == 8000

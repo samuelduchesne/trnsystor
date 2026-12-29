@@ -231,9 +231,24 @@ class TrnsysModel(Component):
         self._cache: dict = {}
         super().__init__(name=name, meta=meta, ctx=ctx)
 
-    def _invalidate_cache(self):
-        """Clear cached property values."""
-        self._cache.clear()
+    def _invalidate_cache(self, changed=None):
+        """Clear cached property values.
+
+        Args:
+            changed (TypeVariable, optional): The variable whose value changed. The
+                cache holds the variables themselves, so it is only outdated if
+                this variable sets the size of a cycle.
+        """
+        if changed is None or self._sizes_a_cycle(changed):
+            self._cache.clear()
+
+    def _sizes_a_cycle(self, var):
+        """Return True if the value of *var* is the size of a cycle."""
+        return var._is_question or any(
+            sub_cycle.paramName == var.name
+            for cycle in self._meta.cycles or ()
+            for sub_cycle in cycle.cycles or ()
+        )
 
     def __str__(self):
         """Return repr(self)."""
@@ -284,6 +299,9 @@ class TrnsysModel(Component):
                 will be reset.
         """
         new = copy.deepcopy(self)
+        if new._meta is not None and new._meta.variables:
+            # keyed by id, which changed for the copied variables
+            new._meta.variables = {id(v): v for v in new._meta.variables.values()}
         new._unit = next(new._ctx.unit_counter)
         new._ctx.graph.add_node(new)
         if invalidate_connections:
@@ -618,6 +636,7 @@ class TrnsysModel(Component):
             for sub_cycle, n_time in zip(cycle.cycles, n_times, strict=False):
                 rows = list(itertools.islice(items_iter, sub_cycle.n_rows))
                 items_list.extend((row, n_time, rows[0]) for row in rows)
+            keys = {value.name: key for key, value in mydict.items()}
             for item_or_none, n_time, first_row in items_list:
                 assert item_or_none is not None
                 item = item_or_none
@@ -625,14 +644,7 @@ class TrnsysModel(Component):
                 basename = str(item.name)
                 item_base = self._meta.variables.get(id(item))
                 for n, _ in enumerate(range(int(n_time)), start=1):
-                    existing = next(
-                        (
-                            key
-                            for key, value in mydict.items()
-                            if value.name == basename + f"-{n}"
-                        ),
-                        None,
-                    )
+                    existing = keys.get(f"{basename}-{n}")
                     if existing is not None:
                         item = mydict.get(existing, item_base.copy())
                     else:
@@ -694,6 +706,8 @@ class TrnsysModel(Component):
 
         collection = self.parameters if role == "parameter" else self.inputs
         n_rows = sum(sub_cycle.n_rows for sub_cycle in sub_cycles)
+        if n_rows == 0:
+            return  # the size of the cycle has no effect
         current = next(
             int(var)
             for var in collection.data.values()
