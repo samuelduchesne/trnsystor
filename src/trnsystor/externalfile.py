@@ -55,7 +55,7 @@ class ExternalFile:
         if file_counter is None:
             from trnsystor.context import _default_context
 
-            file_counter = _default_context.file_counter
+            file_counter = _default_context.free_logical_units()
         # The model and the key of the parameter holding the logical unit, if linked
         self._model: Any = None
         self._key: str | None = None
@@ -98,13 +98,23 @@ class ExternalFile:
         else:
             # Not checked against the bounds of the proforma: some proformas cap
             # the logical unit at 999 and exclude the -1 used for "no file".
-            self._model.parameters[self._key].value = Quantity(value, "dimensionless")
+            self._parameter.value = Quantity(value, "dimensionless")
+
+    @property
+    def _parameter(self) -> Any:
+        """The designated parameter, which can be replaced at any time."""
+        return self._model.parameters[self._key]
 
     @property
     def _parameter_value(self):
-        """Value of the designated parameter, which can be replaced at any time."""
-        parameter = self._model.parameters[self._key]
-        return getattr(parameter, "value", parameter)
+        return getattr(self._parameter, "value", self._parameter)
+
+    @property
+    def _has_default_unit(self):
+        """True if the designated parameter has the default of the proforma."""
+        return (
+            self._key is not None and self._parameter_value == self._parameter.default
+        )
 
     @property
     def _is_symbolic(self):
@@ -128,6 +138,15 @@ class ExternalFile:
         except ValueError:
             return None
         return int(number) if number.is_integer() else None
+
+    def _logical_unit_in_use(self):
+        """Return the logical unit, or None if it is unknown."""
+        try:
+            return self._evaluate_logical_unit()
+        except AssertionError:
+            # The cycles of the model can't be resolved. That must not prevent from
+            # creating other models.
+            return None
 
     def _link(self, model, key):
         """Store the logical unit in the parameter `key` of `model`."""

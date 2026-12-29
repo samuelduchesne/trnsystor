@@ -2,6 +2,7 @@
 
 import collections
 from pathlib import Path
+from typing import Any
 
 from trnsystor.externalfile import ExternalFile
 from trnsystor.utils import standardize_name
@@ -9,6 +10,8 @@ from trnsystor.utils import standardize_name
 
 class ExternalFileCollection(collections.UserDict):
     """A collection of :class:`ExternalFile` objects."""
+
+    _model: Any = None  # the TrnsysModel this collection belongs to, once complete
 
     def __getitem__(self, key):
         """Get item."""
@@ -21,9 +24,15 @@ class ExternalFileCollection(collections.UserDict):
         return value
 
     def __setitem__(self, key, value):
-        """Set item."""
+        """Set item.
+
+        An :class:`ExternalFile` that replaces another one takes its logical unit.
+        """
         if isinstance(value, ExternalFile):
-            """if a ExternalFile is given, simply set it"""
+            if self._model is not None:
+                if isinstance(key, int):
+                    key = list(self.data)[key]
+                value = self._model._adopt_external_file(value, self.data.get(key))
             super().__setitem__(key, value)
         elif isinstance(value, str | Path):
             """a str, or :class:Path is passed"""

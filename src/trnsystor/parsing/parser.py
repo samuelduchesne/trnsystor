@@ -215,6 +215,10 @@ class _Parser:
                 )
             )
 
+        elif token.kind == TokenKind.ASSIGN:
+            self._finalize_eq_studio()
+            self._handle_assign(token)
+
         elif token.kind == TokenKind.CONSTANTS:
             self._start_counting(token, _State.IN_CONSTANTS)
 
@@ -254,6 +258,14 @@ class _Parser:
             # Any other token at top level finalizes pending eq studio
             self._finalize_eq_studio()
 
+    def _handle_assign(self, token: Token) -> None:
+        m = _ASSIGN_RE.match(token.payload)
+        if m:
+            path, unit = m.group(1) or m.group(2), int(m.group(3))
+            (self._current_unit or self._deck).external_files.append(
+                ParsedExternalFile(path, unit, self._loc(token))
+            )
+
     # -----------------------------------------------------------------
     # State: IN_UNIT
     # -----------------------------------------------------------------
@@ -286,11 +298,7 @@ class _Parser:
             self._collecting_derivatives = True
 
         elif token.kind == TokenKind.ASSIGN:
-            m = _ASSIGN_RE.match(token.payload)
-            if m and self._current_unit:
-                self._current_unit.external_files.append(
-                    ParsedExternalFile(m.group(1) or m.group(2), int(m.group(3)), loc)
-                )
+            self._handle_assign(token)
 
         elif token.kind == TokenKind.LABELS:
             count_str = token.payload.strip()

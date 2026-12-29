@@ -380,7 +380,7 @@ class TrnsysModel(Component):
         )
         file_vars = (
             [
-                ExternalFile.from_tag(tag, file_counter=model._ctx.file_counter)
+                ExternalFile.from_tag(tag, model._ctx.free_logical_units())
                 for tag in tag.find("externalFiles").children
                 if isinstance(tag, Tag)
             ]
@@ -395,7 +395,7 @@ class TrnsysModel(Component):
         model._cache["inputs"] = model._get_inputs()
         model._cache["outputs"] = model._get_outputs()
         model._cache["parameters"] = model._get_parameters()
-        model._link_external_files()
+        model._link_external_files((model._meta.external_files or {}).values())
         model._cache["external_files"] = model._get_external_files()
 
         return model
@@ -474,14 +474,42 @@ class TrnsysModel(Component):
                 attr: self._meta["external_files"][attr]
                 for attr in self._get_filtered_types(ExternalFile, "external_files")
             }
-            return ExternalFileCollection.from_dict(ext_files_dict)
+            files = ExternalFileCollection.from_dict(ext_files_dict)
         else:
-            return ExternalFileCollection()  # return empty collection
+            files = ExternalFileCollection()  # return empty collection
+        files._model = self
+        return files
 
-    def _link_external_files(self):
-        """Link each external file to the parameter that holds its logical unit."""
-        linked = set()
-        for file in (self._meta.external_files or {}).values():
+    def _adopt_external_file(self, file, replaced=None):
+        """Link a file set by the user, and return it.
+
+        Args:
+            file (ExternalFile): The new file. Copied if it already has a parameter.
+            replaced (ExternalFile, optional): The file it replaces.
+        """
+        if file is replaced:
+            return file
+        if file._key is not None:
+            file = copy.copy(file)
+        if replaced is not None and replaced._key is not None:
+            file._model, file._key = self, replaced._key
+            self._ctx.external_files.add(file)
+        else:
+            file._model = file._key = None
+            linked = {f._key for f in self.external_files.values()}
+            self._link_external_files([file], linked)
+        return file
+
+    def _link_external_files(self, files, linked=()):
+        """Link each external file to the parameter that holds its logical unit.
+
+        Args:
+            files (iterable of ExternalFile): The files to link.
+            linked (iterable of str): Keys of the parameters of other files.
+        """
+        linked = set(linked)
+        for file in files:
+            self._ctx.external_files.add(file)
             if not file.parameter:
                 continue
             # The base variable of a cycle is not one of the parameters.
@@ -521,7 +549,8 @@ class TrnsysModel(Component):
             return
         for file in self.external_files.values():
             if not file._is_symbolic and (file._evaluate_logical_unit() or 0) > 0:
-                file.logical_unit = next(self._ctx.file_counter)
+                file.logical_unit = next(self._ctx.free_logical_units())
+            self._ctx.external_files.add(file)
 
     def _get_ordered_filtered_types(self, class_name, store):
         """Return an ordered dict of :class:`TypeVariable`.
@@ -720,21 +749,23 @@ class TrnsysModel(Component):
         self._meta.cycles = type_cycles
         self._meta.special_cards = {id(var): var for var in special_cards}
 
-        self._invalidate_cache()
-
         tag = new_meta.external_files
         if tag:
             self._meta.external_files = ExternalFileCollection.from_dict(
                 {
                     id(ext): ext
                     for ext in {
-                        ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
+                        ExternalFile.from_tag(tag, self._ctx.free_logical_units())
                         for tag in tag
                         if isinstance(tag, Tag)
                     }
                 }
             )
-            self._link_external_files()
+            # Link to the new parameters. The current ones, which hold the values and
+            # the connections, stay in use until the cache is invalidated.
+            cache, self._cache = self._cache, {}
+            self._link_external_files(self._meta.external_files.values())
+            self._cache = cache
 
     def plot(self, show=True):
         """Plot the model.

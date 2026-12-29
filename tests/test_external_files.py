@@ -8,6 +8,7 @@ import pytest
 
 from trnsystor.context import DeckContext
 from trnsystor.deck import Deck
+from trnsystor.externalfile import ExternalFile
 from trnsystor.parsing.parser import parse
 from trnsystor.quantity import Quantity
 from trnsystor.statement import Equation
@@ -208,8 +209,79 @@ def test_replacing_the_parameter_object(ctx):
 def test_update_meta_links_new_files(ctx):
     model = load("Type15-3", ctx)
     model.update_meta(MetaData.from_xml(INPUT_FILES / "Type15-3.xml"))
+    assert assigned_units(model) == ["30"]
+    assert written_parameter(model, "Logical unit") == "30"
+
+    model._invalidate_cache()  # the new variables are used from here on
     assert assigned_units(model) == ["31"]
     assert written_parameter(model, "Logical unit") == "31"
+
+
+def test_update_meta_keeps_connections_and_values(ctx):
+    weather, fan = load("Type15-3", ctx), load("Type146", ctx)
+    weather.connect_to(fan, mapping={0: 0})
+    weather.parameters["Ground_reflectance_no_snow"].value = Quantity(0.5)
+    before = [weather._to_deck(), fan._to_deck()]
+    assert "\n1,1 " in before[1]
+
+    weather.update_meta(MetaData.from_xml(INPUT_FILES / "Type15-3.xml"))
+    fan.update_meta(MetaData.from_xml(INPUT_FILES / "Type146.xml"))
+
+    assert [weather._to_deck(), fan._to_deck()] == before
+
+
+def test_allocation_skips_units_in_use(ctx):
+    model = load("Type15-3", ctx)
+    model.parameters[LOGICAL_UNIT] = 31
+    other = load("Type15-3", ctx)
+    other.external_files[0].logical_unit = 33
+    assert assigned_units(other.copy()) == ["34"]
+    assert assigned_units(other) == ["33"]
+
+
+def test_allocation_with_a_model_that_cannot_be_written(ctx, monkeypatch):
+    """A broken model must not prevent from creating others."""
+    model = load("Type15-3", ctx)
+
+    def fail():
+        raise AssertionError
+
+    model._cache.clear()
+    monkeypatch.setattr(model, "_get_parameters", fail)
+    assert assigned_units(load("Type15-3", ctx)) == ["31"]
+
+
+@pytest.mark.parametrize("key", [0, None])
+def test_assigned_external_file_is_linked(ctx, key):
+    model = load("Type15-3", ctx)
+    question = next(iter(model.external_files))
+    file = ExternalFile("Mine?", "a.txt", ["a.txt"], "Logical unit", "no")
+    model.external_files[question if key is None else key] = file
+
+    assert list(model.external_files) == [question]
+    assert '"a.txt"' in model._to_deck()
+    for each, unit in ((model, "30"), (model.copy(), "31")):
+        assert assigned_units(each) == [unit]
+        assert written_parameter(each, "Logical unit") == unit
+    file.logical_unit = 50
+    assert written_parameter(model, "Logical unit") == "50"
+
+
+def test_external_file_of_another_model(ctx):
+    first, second = load("Type15-3", ctx), load("Type15-3", ctx)
+    second.external_files[0] = first.external_files[0]
+    assert assigned_units(first) == ["30"]
+    assert assigned_units(second) == ["31"]
+    assert written_parameter(second, "Logical unit") == "31"
+
+
+def test_added_external_file_is_linked(ctx):
+    model = load("Type15-3", ctx)
+    name = "Tilted Surface Radiation Mode"
+    file = ExternalFile("New?", "a.txt", ["a.txt"], name, "no", iter([44]))
+    model.external_files["New_"] = file
+    assert assigned_units(model) == ["30", "44"]
+    assert written_parameter(model, name) == "44"
 
 
 def deck_block(unit, logical_unit, assign='ASSIGN "w.tm2" {}'):
@@ -271,7 +343,7 @@ def test_assign_wins_over_parameter(path, caplog):
     for model, unit in zip(deck.models, ["30", "31", "32"], strict=True):
         assert assigned_units(model) == [unit]
         assert written_parameter(model, "Logical unit") == unit
-    assert caplog.text.count("does not match its ASSIGN statement") == 2
+    assert caplog.text.count("do not match the parameters") == 2
 
 
 def test_legacy_deck_with_other_defaults():
@@ -284,7 +356,8 @@ def test_legacy_deck_with_other_defaults():
 
     deck = Deck.loads(text, proforma_root=INPUT_FILES)
 
-    assert [assigned_units(m) for m in deck.models] == [["30"], ["31"], ["32"]]
+    # The first two are left as is: they are distinct, and could be right.
+    assert [assigned_units(m) for m in deck.models] == [["20"], ["31"], ["32"]]
 
 
 def test_assign_before_its_unit(caplog):
@@ -307,12 +380,11 @@ def test_assign_before_each_unit():
     assert [assigned_units(m) for m in deck.models] == [["30"], ["31"], ["32"]]
 
 
-def test_legacy_defaults_are_a_permutation_of_assigned_units(caplog):
+def test_permuted_logical_units_are_not_swapped():
     deck = loads(
         deck_block(1, 31, 'ASSIGN "a.tm2" 30'), deck_block(2, 30, 'ASSIGN "b.tm2" 31')
     )
-    assert [assigned_units(m) for m in deck.models] == [["30"], ["31"]]
-    assert caplog.text.count("does not match its ASSIGN statement") == 2
+    assert [assigned_units(m) for m in deck.models] == [["31"], ["30"]]
 
 
 def test_misread_parameter_of_a_cycle_is_not_trusted(caplog):
@@ -371,7 +443,64 @@ def test_parse_assign(payload, path, unit):
     assert (file.path, file.logical_unit) == (path, unit)
 
 
-def test_assign_wins_over_named_parameter():
+OTHER_UNITS = [
+    "UNIT 2 TYPE 146 Fan\n*$UNIT_NAME Fan\n*$MODEL .\\Type146.xml\n",
+    "UNIT 2 TYPE 999 Unknown\n*$UNIT_NAME Unknown\n",
+]
+
+
+@pytest.mark.parametrize("other", OTHER_UNITS)
+@pytest.mark.parametrize("unit", [30, 40])
+def test_statement_of_the_next_unit_is_not_applied(unit, other):
+    """Statements can be above units, and before the first one."""
+    text = f'ASSIGN "a" {unit}\n' + deck_block(1, unit, 'ASSIGN "o" 60')
+    model = loads(text, other).models[0]
+    assert assigned_units(model) == [str(unit)]
+
+
+@pytest.mark.parametrize("other", OTHER_UNITS)
+def test_only_default_parameters_are_repaired(other, caplog):
+    """Without any statement for its unit, the parameter must be the default."""
+    model = loads(deck_block(1, 40, 'ASSIGN "o" 77'), other).models[0]
+    assert assigned_units(model) == ["40"]
+    assert "[77]" in caplog.text
+
+
+def test_statement_that_cannot_be_told_from_an_old_deck(caplog):
+    """Known limit: this could be the statement of the unknown unit below."""
+    model = loads(deck_block(1, 30, 'ASSIGN "o" 77'), OTHER_UNITS[1]).models[0]
+    assert assigned_units(model) == ["77"]
+    assert "do not match the parameters" in caplog.text
+
+
+def test_statement_left_for_the_file_without_parameter(tmp_path, ctx):
+    two_file_model(tmp_path, ctx, "<parameter/>")
+    block = deck_block(1, 41, None)
+    block += '\nASSIGN "second.txt" 50\nASSIGN "w.tm2" 41'
+    text = f"VERSION 18\nSIMULATION 0 8760 1\n{block}\nEND\n"
+    (model,) = Deck.loads(text, proforma_root=tmp_path).models
+    assert assigned_units(model) == ["41", "50"]
+    assert written_parameter(model, "Logical unit") == "41"
+
+
+def test_units_with_the_same_number():
+    """The last one is kept, with its own values."""
+    deck = loads(deck_block(1, 44), deck_block(1, 45))
+    assert [assigned_units(m) for m in deck.models] == [["45"]]
+
+
+@pytest.mark.parametrize("keyword", ["CONSTANTS", "EQUATIONS"])
+@pytest.mark.parametrize("assign", [None, 'ASSIGN "w.tm2" 45'])
+def test_named_parameter_is_kept(keyword, assign):
+    deck = loads(f"{keyword} 1\nlu = 45\n", deck_block(1, "lu", assign))
+    for _ in range(2):
+        (model,) = (m for m in deck.models if isinstance(m, TrnsysModel))
+        assert written_parameter(model, "Logical unit") == "lu"
+        assert assigned_units(model) == ["45"]
+        deck = Deck.loads(str(deck), proforma_root=INPUT_FILES)
+
+
+def test_statement_gives_the_unit_of_an_unknown_name():
     deck = loads(deck_block(1, "lu", 'ASSIGN "w.tm2" 45'))
     assert assigned_units(deck.models[0]) == ["45"]
     assert written_parameter(deck.models[0], "Logical unit") == "45"
@@ -381,11 +510,12 @@ def test_assign_wins_over_named_parameter():
     ("parameters", "assigned", "expected"),
     [
         ((30, 5), (31, 32), ["31", "32"]),  # trnsystor<=1.5.0
-        ((30, 31), (31, 32), ["31", "32"]),  # trnsystor<=1.5.0, partial overlap
+        ((30, 31), (31, 32), ["32", "31"]),  # trnsystor<=1.5.0, partial overlap
         ((41, 40), (40, 41), ["41", "40"]),  # consistent, in another order
         ((41, -1), (41,), ["41"]),  # consistent, second file disabled
         ((41, -1), (41, 42), ["41"]),  # a disabled file stays disabled
-        ((30, 5), (40,), ["30", "5"]),  # ambiguous: left as is
+        ((30, 5), (40,), ["30", "5"]),  # ambiguous
+        ((41, 5), (50, 60), ["41", "5"]),  # ambiguous: left as is
     ],
 )
 def test_load_unit_with_two_files(tmp_path, ctx, parameters, assigned, expected):
