@@ -54,6 +54,7 @@ from trnsystor.utils import find_closest, get_rgb_from_int
 if TYPE_CHECKING:
     from trnsystor.component import Component
     from trnsystor.deck import Deck
+    from trnsystor.externalfile import ExternalFile
     from trnsystor.parsing.tokens import (
         ParsedDeck,
         ParsedEquationsBlock,
@@ -233,6 +234,10 @@ def _build_unit(
     # Create the component
     if xml_path is not None:
         component = TrnsysModel.from_xml(xml_path, name=name, ctx=ctx)
+        # Tell the logical units of the deck from the ones allocated by `ctx`
+        for file in component.external_files.values():
+            if file._key is not None:
+                component.parameters[file._key].value = None
     else:
         component = TrnsysModel(None, name=name, ctx=ctx)
 
@@ -248,90 +253,6 @@ def _build_unit(
                 component.parameters[i] = float(val)
 
     dck.update_models(component)
-
-
-def _resolve_logical_units(
-    parsed: ParsedDeck, dck: Deck, ctx: DeckContext, reserved: set[int]
-) -> None:
-    """Set the logical units of the external files of all components.
-
-    The parameters are right, unless they contradict the ASSIGN statements in the
-    way of decks saved by trnsystor<=1.5.0: these hold the default of the proforma
-    in the parameters, and the unit on the ASSIGN statements of the same UNIT.
-
-    Args:
-        parsed: The parsed intermediate representation.
-        dck: The deck, with its components.
-        ctx: Scoped context.
-        reserved: The logical units of the ASSIGN statements, never allocated by
-            `ctx`. Updated with those of the parameters.
-    """
-    components = dck.models.iloc
-    declared = []  # files with a unit in the parameters of the deck
-    undeclared = []  # files that still have the unit allocated by `ctx`
-    pairs = []  # files and ASSIGN statements of the same UNIT, both in order
-    all_paired = True
-    for ub in parsed.units:
-        component = components.get(ub.unit.unit_number)
-        if not isinstance(component, TrnsysModel) or component._meta is None:
-            continue
-        files = list(component.external_files.values())
-        if not files:
-            continue
-        values = ub.parameters.values if ub.parameters else ()
-        raw = dict(zip(component.parameters, values, strict=False))
-        for file in files:
-            # Regardless of the bounds of the proforma, which can exclude valid
-            # units, as well as the -1 used for "no file".
-            try:
-                file.logical_unit = int(float(raw[file._key]))
-            except (KeyError, OverflowError, ValueError):
-                undeclared.append(file)
-            else:
-                declared.append(file)
-
-        units = [statement.logical_unit for statement in ub.external_files]
-        if len(units) != len(files):
-            files = [file for file in files if file.logical_unit > 0]
-        all_paired = all_paired and len(units) == len(files)
-        pairs += [
-            (component, file, unit)
-            for file, unit in zip(files, units, strict=False)
-            if file.logical_unit > 0
-        ]
-
-    in_use = [file.logical_unit for file in declared if file.logical_unit > 0]
-    consistent = (
-        not undeclared
-        and len(set(in_use)) == len(in_use)
-        and reserved.issuperset(in_use)
-    )
-    if consistent:
-        return
-
-    if all_paired:
-        for component, file, unit in pairs:
-            if file in declared and file.logical_unit != unit:
-                log.warning(
-                    "%s: parameter '%s' does not match its ASSIGN statement. Using "
-                    "logical unit %s of the ASSIGN statement.",
-                    component,
-                    file.parameter,
-                    unit,
-                )
-            file.logical_unit = unit
-        return
-
-    unknown = sorted({unit for _, _, unit in pairs}.difference(in_use))
-    if unknown:
-        log.warning(
-            "Can't tell which external files are assigned to the logical units %s, "
-            "as no parameter refers to them. Check the logical units of the deck.",
-            unknown,
-        )
-    reserved.update(in_use)
-    for file in undeclared:
-        file.logical_unit = next(ctx.file_counter)
 
 
 def _build_equation_block(
@@ -376,6 +297,103 @@ def _build_user_constants_block(
                     pass
                 component._set_unit(int(sm.value.strip()))
                 dck.update_models(component)
+
+
+def _resolve_logical_units(
+    parsed: ParsedDeck, dck: Deck, ctx: DeckContext, reserved: set[int]
+) -> None:
+    """Set the logical units of the external files, one UNIT at a time.
+
+    The parameters are right, unless the UNIT has one ASSIGN statement per file
+    with other units. This is the case of decks saved by trnsystor<=1.5.0, where
+    the parameters hold the default of the proforma.
+
+    Args:
+        parsed: The parsed intermediate representation.
+        dck: The deck, with its components.
+        ctx: Scoped context.
+        reserved: Logical units never allocated by `ctx`. Updated with those of
+            the parameters.
+    """
+    components = dck.models.iloc
+    statements = [[f.logical_unit for f in ub.external_files] for ub in parsed.units]
+    undeclared = []
+    # Backwards, for the units to take their statements back from the previous one
+    for i, ub in reversed(list(enumerate(parsed.units))):
+        component = components.get(ub.unit.unit_number)
+        if not isinstance(component, TrnsysModel) or component._meta is None:
+            continue
+        assigned = statements[i]
+        units = {
+            file: _declared_logical_unit(file, component, ub, assigned)
+            for file in component.external_files.values()
+        }
+        if not units:
+            continue
+        enabled = [f for f, unit in units.items() if unit is None or unit > 0]
+        declared = [units[file] for file in enabled]
+
+        # Statements can be above their UNIT: the parser adds them to the previous
+        if i > 0 and len(assigned) < len(enabled):
+            for unit in declared:
+                if unit in statements[i - 1] and unit not in assigned:
+                    statements[i - 1].remove(unit)
+                    assigned.append(unit)
+
+        if set(declared) != set(assigned):
+            # trnsystor<=1.5.0 also wrote a statement for the files not in use
+            targets = list(units) if len(units) == len(assigned) else enabled
+            if len(targets) == len(assigned):
+                for file, unit in zip(targets, assigned, strict=True):
+                    if file not in enabled:
+                        continue
+                    if units[file] not in (None, unit):
+                        log.warning(
+                            "%s: parameter '%s' does not match its ASSIGN statement. "
+                            "Using logical unit %s of the ASSIGN statement.",
+                            component,
+                            file.parameter,
+                            unit,
+                        )
+                    units[file] = unit
+            elif assigned or None in declared:
+                log.warning(
+                    "%s: can't match the parameters with the ASSIGN statements %s. "
+                    "Check the logical units of its external files.",
+                    component,
+                    assigned,
+                )
+
+        for file, unit in units.items():
+            if unit is None:
+                undeclared.append(file)
+            else:
+                file.logical_unit = unit
+                reserved.add(unit)
+
+    for file in reversed(undeclared):
+        file.logical_unit = next(ctx.file_counter)
+    dck._warn_shared_logical_units()
+
+
+def _declared_logical_unit(
+    file: ExternalFile,
+    component: TrnsysModel,
+    ub: ParsedUnitBlock,
+    assigned: list[int],
+) -> int | None:
+    """Return the logical unit that the parameters give to `file`, if any."""
+    if file._key is None:
+        return None
+    unit = file._evaluate_logical_unit()
+    parameters = component.parameters
+    if unit is None and ub.parameters and len(ub.parameters.values) == parameters.size:
+        # The proforma bounds can reject valid units, and the -1 of unused files
+        value = ub.parameters.values[list(parameters).index(file._key)]
+        with contextlib.suppress(ValueError):
+            if float(value) in (-1, *assigned):
+                unit = int(float(value))
+    return unit
 
 
 def _resolve_connections(parsed: ParsedDeck, dck: Deck) -> None:

@@ -141,10 +141,16 @@ class Deck:
                 "sure all ASSIGNED paths are unique unless this is desired."
             )
 
+        self._warn_shared_logical_units()
+
+    def _warn_shared_logical_units(self):
+        """Warn if external files have the same logical unit."""
+        from collections import Counter
+
         logical_units = Counter(
             unit
             for model in self.models
-            if isinstance(model, TrnsysModel)
+            if isinstance(model, TrnsysModel) and model._meta is not None
             for file in model.external_files.values()
             if (unit := file._evaluate_logical_unit()) is not None and unit > 0
         )

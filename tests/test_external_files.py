@@ -297,12 +297,51 @@ def test_assign_before_its_unit(caplog):
     assert "ASSIGN" not in caplog.text
 
 
-def test_misplaced_assign_is_not_applied(caplog):
-    deck = loads(deck_block(1, 30, 'ASSIGN "b.tm2" 99'), deck_block(2, "lu", None))
-    first, second = (assigned_units(m)[0] for m in deck.models)
-    assert first == "30"
-    assert second not in {"30", "99"}
-    assert "[99]" in caplog.text
+def test_assign_before_each_unit():
+    """Each unit takes its statement back from the unit that precedes it."""
+    deck = loads(
+        deck_block(1, 30, 'ASSIGN "b.tm2" 31'),
+        deck_block(2, 31, 'ASSIGN "c.tm2" 32'),
+        deck_block(3, 32, None),
+    )
+    assert [assigned_units(m) for m in deck.models] == [["30"], ["31"], ["32"]]
+
+
+def test_legacy_defaults_are_a_permutation_of_assigned_units(caplog):
+    deck = loads(
+        deck_block(1, 31, 'ASSIGN "a.tm2" 30'), deck_block(2, 30, 'ASSIGN "b.tm2" 31')
+    )
+    assert [assigned_units(m) for m in deck.models] == [["30"], ["31"]]
+    assert caplog.text.count("does not match its ASSIGN statement") == 2
+
+
+def test_misread_parameter_of_a_cycle_is_not_trusted(caplog):
+    """TRNSYS interleaves the rows of a cycle, so parameters can be misplaced."""
+    channels = ["1", "1", "0", "1"] * 3
+    block = [
+        "UNIT 1 TYPE 9 Reader",
+        "*$UNIT_NAME Reader",
+        r"*$MODEL .\Type9c.xml",
+        "*$POSITION 100 100",
+        "*$LAYER Main",
+        "PARAMETERS 18",
+        *("5", "0", "3", "1", *channels, "41", "-1"),
+        'ASSIGN "data.txt" 41',
+    ]
+    (model,) = loads("\n".join(block)).models
+    assert assigned_units(model) == ["41"]
+    assert written_parameter(model, "Logical unit for input file") == "41"
+
+
+def test_loading_warns_on_shared_logical_unit(caplog):
+    deck = loads(deck_block(1, 35, None), deck_block(2, 35, None))
+    assert [assigned_units(m) for m in deck.models] == [["35"], ["35"]]
+    assert "logical unit(s) 35" in caplog.text
+
+
+def test_undeclared_unit_is_reported(caplog):
+    loads(deck_block(1, "lu", None))
+    assert "Check the logical units of its external files" in caplog.text
 
 
 @pytest.mark.parametrize("first", [30, 31])
@@ -346,7 +385,7 @@ def test_assign_wins_over_named_parameter():
         ((41, 40), (40, 41), ["41", "40"]),  # consistent, in another order
         ((41, -1), (41,), ["41"]),  # consistent, second file disabled
         ((41, -1), (41, 42), ["41"]),  # a disabled file stays disabled
-        ((30, 31), (40,), ["30", "31"]),  # ambiguous: left as is
+        ((30, 5), (40,), ["30", "5"]),  # ambiguous: left as is
     ],
 )
 def test_load_unit_with_two_files(tmp_path, ctx, parameters, assigned, expected):
@@ -355,7 +394,9 @@ def test_load_unit_with_two_files(tmp_path, ctx, parameters, assigned, expected)
     block = deck_block(1, parameters[0], None).split("\n")
     block[8] = str(parameters[1])
     block += [f'ASSIGN "{unit}.txt" {unit}' for unit in assigned]
-    text = "VERSION 18\nSIMULATION 0 8760 1\n" + "\n".join(block) + "\nEND\n"
+    # Another unit, without a readable logical unit, must not make a difference.
+    text = "VERSION 18\nSIMULATION 0 8760 1\n" + "\n".join(block) + "\n\n"
+    text += deck_block(2, "lu", None) + "\nEND\n"
 
     deck = Deck.loads(text, proforma_root=tmp_path)
 
