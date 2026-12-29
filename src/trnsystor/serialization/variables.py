@@ -51,6 +51,35 @@ def serialize_parameters(obj: ParameterCollection) -> str:
     return head + params_str + "\n"
 
 
+def _without_excess_inputs(
+    obj: InputCollection | InitialInputValuesCollection,
+) -> list:
+    """Return the inputs to print, without the excess ones of printer-like types.
+
+    A type is printer-like when the number of inputs is only asked as a question
+    (no parameter repeats it) and it has no outputs (no other unit can refer to
+    them). Only trailing unconnected inputs are dropped, so that the remaining
+    ones keep their position. At least the minimum size of the cycle is kept.
+    """
+    inputs = list(obj.values())
+    model = inputs[0]._require_model()
+    cycles = [cycle for cycle in model._meta.cycles if cycle.role == "input"]
+    if (
+        len(cycles) != 1
+        or not cycles[0].is_question
+        or len(cycles[0].idxs) != 1
+        or model.outputs.size > 0
+    ):
+        return inputs
+
+    min_size = max(cycles[0].cycles[0].default, 1)
+    while (
+        len(inputs) > min_size and inputs[-1]._iscycle and not inputs[-1].is_connected
+    ):
+        inputs.pop()
+    return inputs
+
+
 def serialize_inputs(obj: InputCollection) -> str:
     """Return deck representation of InputCollection."""
     from trnsystor.statement import Constant, Equation
@@ -59,9 +88,10 @@ def serialize_inputs(obj: InputCollection) -> str:
     if obj.size == 0:
         return ""
 
-    head = f"INPUTS {obj.size}\n"
+    inputs = _without_excess_inputs(obj)
+    head = f"INPUTS {len(inputs)}\n"
     _ins = []
-    for input in obj.values():
+    for input in inputs:
         if input.is_connected:
             if isinstance(input.predecessor, Equation | Constant):
                 _ins.append(
@@ -118,7 +148,7 @@ def serialize_initial_input_values(obj: InitialInputValuesCollection) -> str:
             v.value.m if isinstance(v.value, Quantity) else v.value,
             f"! {v.name}",
         )
-        for v in obj.values()
+        for v in _without_excess_inputs(obj)
     ]
     core = _tabulate.tabulate(input_tuples, tablefmt="plain", numalign="left")
     return head + core + "\n"

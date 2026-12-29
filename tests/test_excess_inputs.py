@@ -1,0 +1,108 @@
+"""Tests for unconnected, variable-count inputs in the deck (issue #28)."""
+
+import pytest
+
+from trnsystor.trnsysmodel import TrnsysModel
+
+INPUT_FILES = "tests/input_files"
+PRINTER_QUESTION = "How_many_variables_are_to_be_printed_by_this_component_"
+INTEGRATOR_QUESTION = "How_many_inputs_should_be_integrated_"
+
+
+@pytest.fixture
+def pipe():
+    return TrnsysModel.from_xml(f"{INPUT_FILES}/Type951.xml")
+
+
+def _model(xml, question=None, n=None):
+    model = TrnsysModel.from_xml(f"{INPUT_FILES}/{xml}")
+    if question is not None:
+        model.inputs[question] = n
+    return model
+
+
+def _input_rows(model):
+    """Return the declared INPUTS count and the connection of each row."""
+    head, *rows = str(model.inputs).splitlines()
+    return int(head.split()[1]), [row.split()[0] for row in rows]
+
+
+def _initial_rows(model):
+    """Return the initial values and the input name of each row."""
+    rows = str(model.initial_input_values).splitlines()[1:]
+    return [tuple(part.strip() for part in row.split("!")) for row in rows]
+
+
+@pytest.mark.parametrize("xml", ["Type25c.xml", "Type46a.xml"])
+def test_printer_drops_trailing_unconnected_inputs(pipe, xml):
+    printer = _model(xml, PRINTER_QUESTION, 6)
+    for i in range(3):
+        pipe.outputs[i].connect_to(printer.inputs[i])
+
+    count, rows = _input_rows(printer)
+    unit = pipe.unit_number
+    assert count == 3
+    assert rows == [f"{unit},1", f"{unit},2", f"{unit},3"]
+    assert [name[-2:] for _, name in _initial_rows(printer)] == ["-1", "-2", "-3"]
+    # Only the deck is trimmed: the model still accepts more connections.
+    assert printer.inputs.size == 6
+    pipe.outputs[3].connect_to(printer.inputs[5])
+    assert _input_rows(printer)[0] == 6
+
+
+def test_printer_keeps_unconnected_input_between_connected_ones(pipe):
+    printer = _model("Type25c.xml", PRINTER_QUESTION, 5)
+    pipe.outputs[0].connect_to(printer.inputs[0])
+    pipe.outputs[1].connect_to(printer.inputs[2])
+    for i in range(5):
+        printer.initial_input_values[i] = f"label{i + 1}"
+
+    count, rows = _input_rows(printer)
+    unit = pipe.unit_number
+    assert count == 3
+    assert rows == [f"{unit},1", "0,0", f"{unit},2"]
+    assert [value for value, _ in _initial_rows(printer)] == [
+        "label1",
+        "label2",
+        "label3",
+    ]
+
+
+def test_fully_connected_printer_is_unchanged(pipe):
+    printer = _model("Type25c.xml", PRINTER_QUESTION, 2)
+    for i in range(2):
+        pipe.outputs[i].connect_to(printer.inputs[i])
+
+    assert _input_rows(printer)[0] == 2
+    assert len(_initial_rows(printer)) == 2
+
+
+def test_printer_without_connections_keeps_minimum_size():
+    printer = _model("Type25c.xml", PRINTER_QUESTION, 4)
+
+    assert _input_rows(printer) == (1, ["0,0"])
+    assert len(_initial_rows(printer)) == 1
+
+
+@pytest.mark.parametrize(
+    ("xml", "question", "n"),
+    [
+        # fixed inputs only
+        ("Type951.xml", None, None),
+        # one output per input: other units may refer to them by number
+        ("TYPE24.xml", INTEGRATOR_QUESTION, 4),
+        # input count is also declared by a parameter
+        ("Type65d.xml", None, None),
+        ("Type647.xml", None, None),
+    ],
+)
+def test_other_types_keep_all_unconnected_inputs(xml, question, n):
+    model = _model(xml, question, n)
+    source = TrnsysModel.from_xml(f"{INPUT_FILES}/Type951.xml")
+    source.outputs[0].connect_to(model.inputs[0])
+
+    size = model.inputs.size
+    assert size > 1
+    count, rows = _input_rows(model)
+    assert count == len(rows) == len(_initial_rows(model)) == size
+    assert rows[1:] == ["0,0"] * (size - 1)
