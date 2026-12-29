@@ -23,6 +23,7 @@ from trnsystor.specialcard import SpecialCard
 from trnsystor.studio import StudioHeader
 from trnsystor.typecycle import TypeCycle
 from trnsystor.typevariable import Derivative, Input, Output, Parameter, TypeVariable
+from trnsystor.utils import standardize_name
 
 
 class MetaData:
@@ -287,10 +288,11 @@ class TrnsysModel(Component):
         if new._meta and new._meta.variables:
             new._meta.variables = {id(v): v for v in new._meta.variables.values()}
         if new._meta and new._meta.external_files:
-            files = {id(f): f for f in new._meta.external_files.values()}
-            new._meta.external_files = files
-            for file in files.values():
-                file.logical_unit = next(new._ctx.file_counter)
+            # The public collection may contain user-supplied replacements.
+            files = list(new.external_files.values())
+            for file in files:
+                file._logical_unit = next(new._ctx.file_counter)
+            new._bind_external_files(files)
         new._ctx.graph.add_node(new)
         if invalidate_connections:
             new.invalidate_connections()
@@ -466,13 +468,27 @@ class TrnsysModel(Component):
             return SpecialCardsCollection()  # return empty collection
 
     def _set_external_files(self, tags):
-        files = {}
-        for tag in tags or ():
-            if isinstance(tag, Tag):
-                file = ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
-                file._bind_parameter(self)
-                files[id(file)] = file
-        self._meta.external_files = files or None
+        files = [
+            ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
+            for tag in tags or ()
+            if isinstance(tag, Tag)
+        ]
+        self._bind_external_files(files)
+
+    def _bind_external_files(self, files):
+        self._meta.external_files = {id(file): file for file in files} or None
+        if not files:
+            return
+        # Loaded decks and manual edits can reserve units ahead of the counter.
+        used = {
+            file._resolved_unit()
+            for model in self._ctx.graph
+            if isinstance(model, TrnsysModel) and model is not self and model._meta
+            for file in model.external_files.values()
+        }
+        bound = set()
+        for file in files:
+            file._bind_parameter(self, used, bound)
 
     def _get_external_files(self):
         if self._meta.external_files:
@@ -660,9 +676,6 @@ class TrnsysModel(Component):
 
     def update_meta(self, new_meta):
         """Update self with new :class:`MetaData`."""
-        for attr in self._meta.__dict__:
-            if hasattr(new_meta, attr):
-                setattr(self._meta, attr, getattr(new_meta, attr))
         tag = new_meta.variables
         type_vars = [
             TypeVariable.from_tag(tag, model=self)
@@ -677,12 +690,36 @@ class TrnsysModel(Component):
         special_cards = [
             SpecialCard.from_tag(tag) for tag in tag if isinstance(tag, Tag)
         ]
+        previous = self._meta, self._cache
+        self._meta = copy.copy(new_meta)
         self._meta.variables = {id(var): var for var in type_vars}
         self._meta.cycles = type_cycles
         self._meta.special_cards = {id(var): var for var in special_cards}
+        self._cache = {}
 
-        self._invalidate_cache()
-        self._set_external_files(new_meta.external_files)
+        # Connection keys hold the actual variable objects. Refresh both ends
+        # by name, including self-links, without replacing the link styles.
+        graph = self._ctx.graph
+        changes = []
+        try:
+            for src, dst, key, data in graph.edges(keys=True, data=True):
+                if src is not self and dst is not self:
+                    continue
+                output, input_ = key
+                if src is self:
+                    output = self.outputs.get(standardize_name(output.name))
+                if dst is self:
+                    input_ = self.inputs.get(standardize_name(input_.name))
+                if output is None or input_ is None:
+                    raise ValueError("New metadata is missing a connected variable")
+                changes.append((src, dst, key, (output, input_), data))
+            self._set_external_files(new_meta.external_files)
+        except Exception:
+            self._meta, self._cache = previous
+            raise
+        for src, dst, key, new_key, data in changes:
+            graph.remove_edge(src, dst, key)
+            graph.add_edge(src, dst, key=new_key, **data)
 
     def plot(self, show=True):
         """Plot the model.

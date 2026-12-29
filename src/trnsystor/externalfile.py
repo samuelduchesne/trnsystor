@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+import math
 from pathlib import Path
 
 from bs4 import Tag
 
-from trnsystor.quantity import Quantity
-from trnsystor.utils import standardize_name
+from trnsystor.statement import Constant, Equation
+from trnsystor.utils import _parse_value, standardize_name
 
 
 class ExternalFile:
@@ -58,28 +60,78 @@ class ExternalFile:
 
         self.value = self.default
 
-    def _bind_parameter(self, model):
-        """Initialize the parameter named by the proforma with the allocated unit."""
+    def _bind_parameter(self, model, used, bound):
+        """Allocate an available unit within the proforma's parameter bounds."""
+        self._binding = None
         key = standardize_name(self.parameter)
-        if key in model.parameters:
-            model.parameters[key] = self._logical_unit
+        lower, upper = 30, math.inf
+        if key in bound:
+            logging.getLogger(__name__).warning(
+                "Multiple external files refer to %s. Giving %s a separate unit.",
+                self.parameter,
+                self.question,
+            )
+        elif key in model.parameters:
+            bound.add(key)
             self._binding = (model, key)
+            if isinstance(self._unit_value, Constant | Equation):
+                return  # Preserve an explicit symbolic assignment on copy.
+            param = model.parameters[key]
+            lower = math.ceil(max(1, float(param.min)))
+            upper = float(param.max)
+
+        unit = max(lower, self._logical_unit)
+        while unit <= upper and unit in used:
+            unit += 1
+        if unit > upper:
+            unit = lower
+            while unit <= upper and unit in used:
+                unit += 1
+        if unit > upper:
+            raise ValueError(f"No free logical unit for {self.parameter}")
+        self.logical_unit = unit
+        used.add(unit)
+
+    @property
+    def _unit_value(self):
+        if self._binding is None:
+            return self._logical_unit
+        model, key = self._binding
+        param = model.parameters[key]
+        return param if isinstance(param, Equation) else param.value
+
+    def _resolved_unit(self):
+        value = self._unit_value
+        if isinstance(value, Constant | Equation):
+            value = value.equals_to
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return int(number) if number.is_integer() else None
 
     @property
     def logical_unit(self):
-        """Use the current numeric parameter value for the ASSIGN statement."""
-        if self._binding is not None:
-            model, key = self._binding
-            value = model.parameters[key].value
-            if isinstance(value, Quantity):
-                return int(value.m)
-        return self._logical_unit
+        """ASSIGN requires an integer even when its parameter is symbolic."""
+        unit = self._resolved_unit()
+        if unit is None:
+            raise ValueError(f"Cannot resolve logical unit for {self.parameter}")
+        return unit
 
     @logical_unit.setter
     def logical_unit(self, value):
         if self._binding is not None:
             model, key = self._binding
-            model.parameters[key] = value
+            if isinstance(self._unit_value, Constant | Equation):
+                raise ValueError(f"Cannot renumber symbolic logical unit {key}")
+            param = model.parameters[key]
+            # This value does not control a cycle. Invalidating all collections
+            # here would discard user replacements in the copied model.
+            param.value = _parse_value(
+                value, param.type, param.unit, (param.min, param.max)
+            )
         self._logical_unit = value
 
     @classmethod

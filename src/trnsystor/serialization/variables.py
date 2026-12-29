@@ -18,13 +18,16 @@ if TYPE_CHECKING:
 def serialize_parameters(obj: ParameterCollection) -> str:
     """Return deck representation of ParameterCollection."""
     from trnsystor.quantity import Quantity
-    from trnsystor.statement import Equation
+    from trnsystor.statement import Constant, Equation
 
     head = f"PARAMETERS {obj.size}\n"
     v_ = []
-    for param in obj.values():
-        if not param._is_question:
-            if isinstance(param.value, Equation):
+    for index, (key, param) in enumerate(obj.items(), start=1):
+        if isinstance(param, Equation):
+            # A replacement Equation occupies the parameter's slot directly.
+            v_.append((param.name, f"! {index} {key}"))
+        elif not param._is_question:
+            if isinstance(param.value, Constant | Equation):
                 v_.append(
                     (
                         param.value.name,

@@ -1,10 +1,17 @@
 """Parameter module."""
 
 from trnsystor.collections.variable import VariableCollection
+from trnsystor.statement import Equation
 
 
 class ParameterCollection(VariableCollection):
     """Subclass of :class:`VariableCollection` specific to Parameters."""
+
+    def __setitem__(self, key, value):
+        """Replace the named slot even when assigning an equation by index."""
+        if isinstance(key, int) and isinstance(value, Equation):
+            key = list(self.data)[key]
+        super().__setitem__(key, value)
 
     def __repr__(self):
         """Return repr(self)."""
@@ -22,5 +29,8 @@ class ParameterCollection(VariableCollection):
 
     @property
     def size(self):
-        """Return the number of inputs."""
-        return len([p for p in self.data if not self.data[p]._is_question])
+        """Return the number of parameters written to the deck."""
+        return sum(
+            isinstance(param, Equation) or not param._is_question
+            for param in self.values()
+        )
