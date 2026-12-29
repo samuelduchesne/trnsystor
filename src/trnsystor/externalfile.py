@@ -6,6 +6,9 @@ from pathlib import Path
 
 from bs4 import Tag
 
+from trnsystor.quantity import Quantity
+from trnsystor.statement import Constant, Equation
+
 
 class ExternalFile:
     """ExternalFile class.
@@ -32,7 +35,8 @@ class ExternalFile:
             question (str): Question to ask.
             default (str): Default answer.
             answers (list of str): List of possible answers.
-            parameter (str): The parameter associated with the external file.
+            parameter (str or None): The name of the parameter associated with
+                the external file, if any.
             designate (bool): If True, the external files are assigned to
                 logical unit numbers from within the TRNSYS input file. Files
                 that are assigned to a logical unit number using a DESIGNATE
@@ -50,9 +54,38 @@ class ExternalFile:
             from trnsystor.context import _default_context
 
             file_counter = _default_context.file_counter
-        self.logical_unit = next(file_counter)
+        self._variable = None  # the Parameter holding the logical unit, if linked
+        self._logical_unit = next(file_counter)
 
         self.value = self.default
+
+    @property
+    def logical_unit(self):
+        """The logical unit of the file, as written on the ASSIGN statement.
+
+        Once linked to its designated parameter, the value of that parameter *is*
+        the logical unit: setting one sets the other. It is a str (the name) if the
+        parameter is set to an Equation or a Constant.
+        """
+        if self._variable is None:
+            return self._logical_unit
+        value = self._variable.value
+        return value.name if isinstance(value, Equation | Constant) else int(value.m)
+
+    @logical_unit.setter
+    def logical_unit(self, value):
+        if self._variable is None:
+            self._logical_unit = value
+        else:
+            # Not checked against the bounds of the proforma: some proformas cap
+            # the logical unit at 999 and exclude the -1 used for "no file".
+            self._variable.value = Quantity(value, "dimensionless")
+
+    def _link(self, variable):
+        """Store the logical unit in `variable`, the designated parameter."""
+        logical_unit = self.logical_unit
+        self._variable = variable
+        self.logical_unit = logical_unit
 
     @classmethod
     def from_tag(cls, tag, file_counter=None):
@@ -68,7 +101,8 @@ class ExternalFile:
         answers = [
             tag.text for tag in tag.find("answers").children if isinstance(tag, Tag)
         ]
-        parameter = tag.find("parameter").text
+        parameter_tag = tag.find("parameter")
+        parameter = parameter_tag.text.strip() if parameter_tag else None
         designate = tag.find("designate").text
         return cls(
             question, default, answers, parameter, designate, file_counter=file_counter

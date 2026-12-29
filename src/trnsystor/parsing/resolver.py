@@ -101,6 +101,10 @@ def resolve(
         ctx = DeckContext(unit_counter=itertools.count(100_000))
     proforma_root = Path.cwd() if proforma_root is None else Path(proforma_root)
 
+    # Reserve the logical units of the deck so that they are never allocated again
+    reserved = {f.logical_unit for ub in parsed.units for f in ub.external_files}
+    ctx.file_counter = itertools.filterfalse(reserved.__contains__, ctx.file_counter)
+
     # Phase 1: Build control cards
     cc = _build_control_cards(parsed, ctx)
 

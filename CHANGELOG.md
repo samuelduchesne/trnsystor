@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The logical unit parameter of components that use external files now always matches the unit on their `ASSIGN` line, including for copied components and decks read from a file (#26).
+
 ## [1.5.0] - 2026-10-25
 
 ### Added

@@ -141,6 +141,21 @@ class Deck:
                 "sure all ASSIGNED paths are unique unless this is desired."
             )
 
+        logical_units = Counter(
+            file.logical_unit
+            for model in self.models
+            if isinstance(model, TrnsysModel)
+            for file in model.external_files.values()
+            if isinstance(file.logical_unit, str) or file.logical_unit > 0
+        )
+        shared = [str(unit) for unit, n in logical_units.items() if n > 1]
+        if shared:
+            lg.warning(
+                "Several ExternalFiles are assigned to logical unit(s) %s. Please "
+                "make sure each file has its own logical unit.",
+                ", ".join(shared),
+            )
+
     def update_models(self, amodel):
         """Update the :attr:`models` attribute with a Component (or list).
 

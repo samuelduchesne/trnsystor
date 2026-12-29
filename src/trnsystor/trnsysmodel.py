@@ -3,6 +3,7 @@
 import collections
 import copy
 import itertools
+import logging
 from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
@@ -184,8 +185,6 @@ class MetaData:
                 passed to the constructor.
         """
         if kwargs:
-            import logging
-
             tag_names = ", ".join(kwargs.keys())
             logging.getLogger(__name__).warning(
                 "Unknown tags detected in proforma: %s. "
@@ -283,6 +282,7 @@ class TrnsysModel(Component):
         new = copy.deepcopy(self)
         new._unit = next(new._ctx.unit_counter)
         new._ctx.graph.add_node(new)
+        new._renew_logical_units()
         if invalidate_connections:
             new.invalidate_connections()
 
@@ -391,6 +391,8 @@ class TrnsysModel(Component):
             {id(var): var for var in file_vars} if file_vars else None
         )
 
+        model._link_external_files()
+
         # Eagerly populate cache
         model._cache["inputs"] = model._get_inputs()
         model._cache["outputs"] = model._get_outputs()
@@ -476,6 +478,40 @@ class TrnsysModel(Component):
             return ExternalFileCollection.from_dict(ext_files_dict)
         else:
             return ExternalFileCollection()  # return empty collection
+
+    def _link_external_files(self):
+        """Link each external file to the parameter that holds its logical unit."""
+        for file in (self._meta.external_files or {}).values():
+            if not file.parameter:
+                continue
+            for var in self._meta.variables.values():
+                if (
+                    isinstance(var, Parameter)
+                    and not var._iscyclebase
+                    and str(var.name).strip() == file.parameter
+                ):
+                    file._link(var)
+                    break
+            else:
+                logging.getLogger(__name__).warning(
+                    "%s: parameter '%s', designated for the logical unit of an "
+                    "external file, does not exist. Make sure the parameters "
+                    "refer to logical unit %s.",
+                    self,
+                    file.parameter,
+                    file.logical_unit,
+                )
+
+    def _renew_logical_units(self):
+        """Allocate new logical units, since each one can only refer to one file.
+
+        Units that were not allocated (disabled files, equations) are kept.
+        """
+        if self._meta is None:
+            return
+        for file in self.external_files.values():
+            if isinstance(file.logical_unit, int) and file.logical_unit > 0:
+                file.logical_unit = next(self._ctx.file_counter)
 
     def _get_ordered_filtered_types(self, class_name, store):
         """Return an ordered dict of :class:`TypeVariable`.
@@ -686,6 +722,7 @@ class TrnsysModel(Component):
                     }
                 }
             )
+            self._link_external_files()
 
     def plot(self, show=True):
         """Plot the model.
