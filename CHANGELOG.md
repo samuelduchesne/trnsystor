@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Links no longer lose their path when more than four of them share an anchor point: they now overlap existing links as a last resort, and removing a component's connections frees the space their paths used ([#191](https://github.com/samuelduchesne/trnsystor/issues/191)).
+
 ## [1.5.0] - 2026-10-25
 
 ### Added
