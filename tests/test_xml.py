@@ -300,25 +300,6 @@ class TestTrnsysModel:
         ]
 
     @pytest.mark.parametrize(
-        "collection",
-        ["inputs", "outputs", "parameters", "initial_input_values", "derivatives"],
-    )
-    @pytest.mark.parametrize(
-        "xml", ["TYPE24.xml", "Type14h.xml", "Type25c.xml", "Type46a.xml", "Type4a.xml"]
-    )
-    def test_size_excludes_cycle_question(self, xml, collection):
-        variables = getattr(
-            TrnsysModel.from_xml(f"tests/input_files/{xml}"), collection
-        )
-        expected = [v for v in variables.data.values() if not v._is_question]
-        assert variables.size == len(expected)
-
-    def test_outputs_exclude_cycle_question(self, tank_type):
-        """Iterating over outputs skips the question, like inputs."""
-        assert len(list(tank_type.outputs.values())) == 13
-        assert not any(o._is_question for o in tank_type.outputs.values())
-
-    @pytest.mark.parametrize(
         "xml",
         sorted(Path("tests/input_files").glob("*.xml")),
         ids=lambda path: path.stem,
@@ -567,6 +548,85 @@ class TestTrnsysModel:
         from trnsystor.utils import get_int_from_rgb
 
         assert get_int_from_rgb((211, 122, 145)) == 9534163
+
+
+class TestCycleQuestionInCollections:
+    """Cycle questions are reachable by name only, in every collection (#190)."""
+
+    @pytest.fixture(
+        params=[
+            ("TYPE24", "inputs"),
+            ("TYPE24", "initial_input_values"),
+            ("TYPE24", "outputs"),
+            ("Type14h", "parameters"),
+            ("Type4a", "outputs"),
+            ("Type4a", "parameters"),
+            ("Type4a", "derivatives"),
+        ],
+        ids="-".join,
+    )
+    def case(self, request):
+        """Return a model, a collection name, its question key and variables."""
+        xml, name = request.param
+        model = TrnsysModel.from_xml(f"tests/input_files/{xml}.xml")
+        data = getattr(model, name).data
+        (question,) = [key for key, var in data.items() if var._is_question]
+        return model, name, question, [v for v in data.values() if not v._is_question]
+
+    def test_count_and_iteration(self, case):
+        model, name, question, variables = case
+        collection = getattr(model, name)
+
+        assert list(collection.values()) == variables
+        assert question not in list(collection)
+        assert len(collection) == collection.size == len(variables)
+
+    def test_positional_get(self, case):
+        model, name, _, variables = case
+        collection = getattr(model, name)
+
+        assert [collection[i] for i in range(len(variables))] == variables
+        assert collection[-1] is variables[-1]
+        assert collection[:] == variables
+        with pytest.raises(IndexError):
+            collection[len(variables)]
+
+    def test_positional_set(self, case):
+        model, name, question, variables = case
+        collection = getattr(model, name)
+        answer = collection[question].value.m
+
+        for value in (5, collection[question].value):
+            with pytest.raises(IndexError):
+                collection[len(variables)] = value
+        assert getattr(model, name)[question].value.m == answer
+        assert getattr(model, name).size == len(variables)
+
+        collection[-1] = 1
+        assert variables[-1].value.m == 1
+
+    def test_question_by_name(self, case):
+        model, name, question, variables = case
+
+        assert question in getattr(model, name)
+        getattr(model, name)[question] = 3
+        assert getattr(model, name)[question].value.m == 3
+        assert getattr(model, name).size > len(variables)
+
+    def test_copy_keeps_question(self, case):
+        model, name, question, variables = case
+        collection = getattr(model, name)
+        updated = type(collection)()
+        updated.update(collection)
+
+        for new in (collection.copy(), updated, getattr(model.copy(), name)):
+            assert question in new
+            assert new.size == len(variables)
+
+    def test_connect_to_question_raises(self, tank_type, pipe_type):
+        with pytest.raises(IndexError):
+            tank_type.connect_to(pipe_type, mapping={tank_type.outputs.size: 0})
+        assert not tank_type.is_connected
 
 
 class TestStatements:
