@@ -87,3 +87,8 @@ class InitialInputValuesCollection(VariableCollection):
         from trnsystor.serialization.variables import serialize_initial_input_values
 
         return serialize_initial_input_values(self)
+
+    @property
+    def size(self):
+        """Return the number of initial input values excluding questions."""
+        return len(list(self))

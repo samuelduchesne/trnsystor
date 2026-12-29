@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Cycle questions (e.g. the number of tank nodes) are no longer written as an extra row in the `DERIVATIVES` block, nor counted or iterated as outputs, derivatives or initial input values ([#190](https://github.com/samuelduchesne/trnsystor/issues/190)).
+
 ## [1.5.0] - 2026-10-25
 
 ### Added

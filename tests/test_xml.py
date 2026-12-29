@@ -269,6 +269,72 @@ class TestTrnsysModel:
             new_value, Q_.units
         )
 
+    def test_derivatives_exclude_cycle_question(self, tank_type):
+        """The cycle question is not counted, iterated or printed (#190)."""
+        derivatives = tank_type.derivatives
+
+        assert derivatives.size == 1
+        assert [d.name for d in derivatives.values()] == [
+            "Initial temperature of node-1"
+        ]
+        assert derivatives[0].name == "Initial temperature of node-1"
+        assert derivatives._to_deck().splitlines() == [
+            "DERIVATIVES 1",
+            "50  ! Initial temperature of node-1",
+        ]
+
+    def test_set_derivative_cycle_question(self, tank_type):
+        """The question stays settable and drives the number of derivatives."""
+        question = "How_many_temperature_levels_nodes_should_be_used_in_the_tank_"
+        tank_type.derivatives[question] = 3
+
+        assert tank_type.derivatives[question].value.m == 3
+        assert tank_type.derivatives.size == 3
+        for i, derivative in enumerate(tank_type.derivatives.values()):
+            assert tank_type.derivatives[i] is derivative
+        assert tank_type.derivatives._to_deck().splitlines() == [
+            "DERIVATIVES 3",
+            "50  ! Initial temperature of node-1",
+            "50  ! Initial temperature of node-2",
+            "50  ! Initial temperature of node-3",
+        ]
+
+    @pytest.mark.parametrize(
+        "collection",
+        ["inputs", "outputs", "parameters", "initial_input_values", "derivatives"],
+    )
+    @pytest.mark.parametrize(
+        "xml", ["TYPE24.xml", "Type14h.xml", "Type25c.xml", "Type46a.xml", "Type4a.xml"]
+    )
+    def test_size_excludes_cycle_question(self, xml, collection):
+        variables = getattr(
+            TrnsysModel.from_xml(f"tests/input_files/{xml}"), collection
+        )
+        expected = [v for v in variables.data.values() if not v._is_question]
+        assert variables.size == len(expected)
+
+    def test_outputs_exclude_cycle_question(self, tank_type):
+        """Iterating over outputs skips the question, like inputs."""
+        assert len(list(tank_type.outputs.values())) == 13
+        assert not any(o._is_question for o in tank_type.outputs.values())
+
+    @pytest.mark.parametrize(
+        "xml",
+        sorted(Path("tests/input_files").glob("*.xml")),
+        ids=lambda path: path.stem,
+    )
+    def test_cycle_question_not_in_deck(self, xml):
+        """Cycle questions never appear in any block of the deck (#21, #190)."""
+        model = TrnsysModel.from_xml(xml)
+        deck = model._to_deck()
+        questions = [
+            sub_cycle.question
+            for cycle in model._meta.cycles
+            if cycle.is_question
+            for sub_cycle in cycle.cycles
+        ]
+        assert [q for q in questions if q in deck] == []
+
     def test_trnsysmodel_repr(self, tank_type):
         """Test the __repr__ for :class:`TrnsysModel`."""
         assert (
