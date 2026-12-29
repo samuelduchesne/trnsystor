@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from trnsystor.parsing.lexer import TokenKind, tokenize
 from trnsystor.parsing.parser import parse
 
@@ -366,7 +368,7 @@ class TestParser:
 
 
 class TestRoundTrip:
-    def test_implicit_parameter_cycle(self):
+    def test_implicit_parameter_cycle(self, caplog):
         """Type14h stores time/value pairs without a separate point count."""
         from trnsystor.deck import Deck
 
@@ -381,6 +383,7 @@ class TestRoundTrip:
             "END\n"
         )
         deck = Deck.loads(text, proforma_root="tests/input_files")
+        assert "Unit 9: keeping" not in caplog.text
         model = next(iter(deck.models))
         params = model.parameters
         assert params.size == 8
@@ -415,21 +418,64 @@ class TestRoundTrip:
         assert float(params["Auxiliary_heater_mode"]) == 1
         assert float(params["Boiling_point"]) == 99
 
-    def test_incomplete_parameter_cycle(self):
-        """An unmatched time is not a count for the hidden question."""
+    @pytest.mark.parametrize(("count", "kept"), [(5, 4), (9, 8), (204, 202)])
+    def test_excess_profile_values(self, count, kept, caplog):
+        """Keep complete points up to the XML limit and report discarded values."""
         from trnsystor.deck import Deck
 
+        values = list(range(count))
         text = (
             "UNIT 9 TYPE 14 Load profile\n"
             "*$MODEL .\\Type14h.tmf\n"
-            "PARAMETERS 5\n"
-            "0 0 7 0.2 9\n"
+            f"PARAMETERS {count}\n"
+            f"{' '.join(map(str, values))}\n"
             "END\n"
         )
         deck = Deck.loads(text, proforma_root="tests/input_files")
+        block = parse(str(deck)).units[0].parameters
+        assert block is not None
+        assert list(map(float, block.values)) == values[:kept]
+        assert f"Unit 9: keeping {kept} of {count} parameter values" in caplog.text
+
+    def test_empty_parameter_cycle(self, tmp_path):
+        """A reversed XML row range leaves the original parameters in place."""
+        from trnsystor.deck import Deck
+
+        xml = Path("tests/input_files/Type14h.xml").read_text(encoding="utf-8")
+        (tmp_path / "Type14h.xml").write_text(
+            xml.replace("<firstRow>3</firstRow>", "<firstRow>5</firstRow>"),
+            encoding="utf-8",
+        )
+        text = (
+            "UNIT 9 TYPE 14 Load profile\n"
+            "*$MODEL .\\Type14h.tmf\n"
+            "PARAMETERS 4\n0 0 7 0.2\nEND\n"
+        )
+        deck = Deck.loads(text, proforma_root=tmp_path)
         params = next(iter(deck.models)).parameters
         assert params.size == 4
-        assert float(params["Value_at_point_1"]) == 0.2
+        assert float(params["Value_at_point"]) == 0.2
+
+    def test_excess_nodes_preserve_heater_settings(self, caplog):
+        """Discard the 101st height while keeping every fixed tank setting."""
+        from trnsystor.deck import Deck
+
+        prefix = [1, 0.35, 4.19, 1000, 3]
+        heights = [0.2] * 100
+        settings = [1, 1, 1, 55, 5, 16200, 1, 1, 55, 5, 16200, 0, 20, 99]
+        values = prefix + heights + [0.3] + settings
+        text = (
+            "UNIT 2 TYPE 4 Tank\n"
+            "*$MODEL .\\Type4a.tmf\n"
+            f"PARAMETERS {len(values)}\n"
+            f"{' '.join(map(str, values))}\n"
+            "END\n"
+        )
+        deck = Deck.loads(text, proforma_root="tests/input_files")
+        block = parse(str(deck)).units[0].parameters
+        assert block is not None
+        assert list(map(float, block.values)) == prefix + heights + settings
+        assert "Unit 2: keeping 119 of 120 parameter values" in caplog.text
 
     def test_serialize_is_idempotent(self):
         """Calling str(deck) twice produces the same output."""

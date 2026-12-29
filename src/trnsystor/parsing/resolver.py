@@ -201,25 +201,40 @@ def _build_components(
 
 
 def _implicit_parameters(
-    component: TrnsysModel, count: int
-) -> ParameterCollection | None:
-    """Expand a single question-driven cycle before reading the deck values."""
+    component: TrnsysModel, values: tuple[str, ...]
+) -> tuple[ParameterCollection | None, tuple[str, ...]]:
+    """Fit complete repetitions of a single question-driven parameter cycle."""
     cycles = [c for c in component._meta.cycles if c.role == "parameter"]
     if len(cycles) != 1 or not cycles[0].is_question or len(cycles[0].cycles) != 1:
-        return None
+        return None, values
 
     cycle = cycles[0]
-    width = len(cycle.idxs)
-    if not width:
-        return None
+    rows = cycle.idxs
+    if not rows:
+        return None, values
 
     group = cycle.cycles[0]
     params = component.parameters
     fixed = sum(not p._iscycle and not p._is_question for p in params.values())
-    repeats, remainder = divmod(count - fixed, width)
-    if not remainder and int(group.minSize) <= repeats <= int(group.maxSize):
-        params[standardize_name(group.question)] = repeats
-    return component.parameters
+    repeats = (len(values) - fixed) // len(rows)
+    repeats = max(int(group.minSize), min(repeats, int(group.maxSize)))
+    params[standardize_name(group.question)] = repeats
+
+    # Setting the Studio question rebuilds the collection without using a deck value.
+    params = component.parameters
+    excess = len(values) - params.size
+    if excess > 0:
+        log.warning(
+            "Unit %d: keeping %d of %d parameter values to fit complete cycles "
+            "within the proforma limits.",
+            component.unit_number,
+            params.size,
+            len(values),
+        )
+        # Type4a has fixed heater settings after the repeated node heights.
+        end = rows[0] + repeats * len(rows)
+        values = values[:end] + values[end + excess :]
+    return params, values
 
 
 def _build_unit(
@@ -260,11 +275,7 @@ def _build_unit(
 
     # Apply parameter values
     if ub.parameters and component._meta and component._meta.variables:
-        values = ub.parameters.values
-        params = _implicit_parameters(component, len(values))
-        if params is not None:
-            # The Studio question itself never consumes a deck value.
-            values = values[: params.size]
+        params, values = _implicit_parameters(component, ub.parameters.values)
         for i, val in enumerate(values):
             with contextlib.suppress(ValueError, KeyError, IndexError):
                 # Explicit cycle lengths can change as parameters are assigned.
