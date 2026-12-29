@@ -674,6 +674,24 @@ class TrnsysModel(Component):
             return  # nothing to infer, or more than one unknown
         question = questions.pop()
 
+        # Parameters are not set yet: the cycles they size have their default size.
+        # Inputs are sized after the parameters are set.
+        if role == "parameter" and any(
+            sub_cycle.paramName
+            for cycle in self._meta.cycles
+            if cycle.role == role
+            for sub_cycle in cycle.cycles
+        ):
+            log.warning(
+                'Unit %d: can\'t infer the answer to "%s" from the number of '
+                "parameters because Type%s also repeats parameters a number of "
+                "times set by another parameter; check the parameters of this unit",
+                self.unit_number,
+                question,
+                self.type_number,
+            )
+            return
+
         collection = self.parameters if role == "parameter" else self.inputs
         n_rows = sum(sub_cycle.n_rows for sub_cycle in sub_cycles)
         current = next(

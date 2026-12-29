@@ -199,3 +199,30 @@ class TestCycleQuestions:
             ) in caplog.text
         else:
             assert not caplog.records
+
+    def test_inputs_and_initial_values_on_one_line(self):
+        """Initial values don't add inputs to a printer."""
+        pump = "\n".join(["*$MODEL Type647.tmf", "PARAMETERS 1", "2"])
+        printer = "INPUTS 2\n1,1 1,2 3 4"
+        text = str(_loads(_unit_deck(647, pump, (25, printer))))
+        saved = parse(text).units[1].inputs
+        assert [c.raw for c in saved.connections] == ["1,1", "1,2"]
+
+    def test_question_with_parameter_sized_cycle_warns(self, tmp_path, caplog):
+        """The size of the question can't be told apart from the other cycle."""
+        cycle = (
+            "<cycle><role>parameter</role><firstRow>1</firstRow><lastRow>10</lastRow>"
+            "<cycles><cycle><role>parameter</role><firstRow>10</firstRow>"
+            "<lastRow>10</lastRow><cycles/><question>How many modes?</question>"
+            "<minSize>1</minSize><maxSize>100</maxSize></cycle></cycles>"
+            "<minSize>1</minSize><maxSize>50</maxSize></cycle>"
+        )
+        xml = Path(INPUT_FILES, "Type9c.xml").read_text(encoding="utf-8")
+        head, _, tail = xml.rpartition("</cycles>")
+        (tmp_path / "Type9c.xml").write_text(
+            f"{head}{cycle}</cycles>{tail}", encoding="utf-8"
+        )
+        body = "PARAMETERS 14\n5 0 2 1 1 1 0 1 1 1 0 1 30 -1"
+        with caplog.at_level(logging.WARNING):
+            Deck.loads(_unit_deck(9, body), proforma_root=tmp_path)
+        assert 'Unit 1: can\'t infer the answer to "How many modes?"' in caplog.text

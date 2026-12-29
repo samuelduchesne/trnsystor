@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from trnsystor.parsing.lexer import TokenKind, tokenize
 from trnsystor.parsing.parser import parse
 
@@ -213,6 +215,30 @@ class TestParser:
         assert ub.inputs.connections[0].raw == "21,1"
         assert ub.inputs.connections[1].raw == "0,0"
         assert len(ub.inputs.initial_values) == 2
+
+    @pytest.mark.parametrize(
+        ("lines", "connections", "initial_values"),
+        [
+            (["INPUTS 2", "1,1 1,2 T1 T2"], ["1,1", "1,2"], ["T1", "T2"]),
+            (
+                ["INPUTS 4", "1,1 1,2 1,1", "1,2 a b", "c d"],
+                ["1,1", "1,2", "1,1", "1,2"],
+                ["a", "b", "c", "d"],
+            ),
+            (["INPUTS 2", "1,1", "1,2", "3 4"], ["1,1", "1,2"], ["3", "4"]),
+        ],
+    )
+    def test_parse_inputs_stops_at_count(self, lines, connections, initial_values):
+        """Tokens past the declared count are initial values (issue #25)."""
+        (unit,) = parse("\n".join(["UNIT 1 TYPE 25 Printer", *lines, "END"])).units
+        assert [c.raw for c in unit.inputs.connections] == connections
+        assert list(unit.inputs.initial_values) == initial_values
+
+    def test_parse_parameters_stops_at_count(self):
+        """Tokens past the declared count are not parameters."""
+        text = "UNIT 1 TYPE 14 Load\nPARAMETERS 4\n0 1 2\n3 4 5\nEND"
+        (unit,) = parse(text).units
+        assert unit.parameters.values == ("0", "1", "2", "3")
 
     def test_parse_derivatives(self):
         text = (

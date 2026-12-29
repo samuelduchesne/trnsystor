@@ -416,8 +416,12 @@ class _Parser:
     def _handle_in_inputs(self, token: Token) -> None:
         if token.kind == TokenKind.DATA_LINE:
             loc = self._loc(token)
-            for val in token.payload.split():
+            values = token.payload.split()
+            n_missing = self._input_count - len(self._input_connections)
+            for val in values[:n_missing]:
                 self._input_connections.append(ParsedInputConnection(val, loc))
+            # the initial values can start on the line of the last connection
+            self._input_initial_values.extend(values[n_missing:])
             if len(self._input_connections) >= self._input_count:
                 self._state = _State.IN_INITIAL_VALUES
         else:
