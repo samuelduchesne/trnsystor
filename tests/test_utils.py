@@ -80,3 +80,10 @@ def test_quantity_format():
     formatted = f"{q:~P}"
     assert "20" in formatted
     assert "°C" in formatted
+
+
+@pytest.mark.parametrize("magnitude", ["inf", "-inf", "nan"])
+def test_quantity_display_not_finite(magnitude):
+    """Magnitudes without an integer value can be displayed."""
+    q = Quantity(float(magnitude), "hr")
+    assert repr(q) == f"{q:~P}" == f"{magnitude} hr"

@@ -1,4 +1,5 @@
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -34,16 +35,25 @@ ISSUE_25_VALUES = [
 # fmt: on
 
 
-def _unit_deck(type_number, body, *more):
-    """Return a minimal deck holding one unit per (type_number, body) pair."""
+def _unit_deck(proforma, body, *more):
+    """Return a minimal deck holding one unit per (proforma, body) pair.
+
+    The proforma is named explicitly: a type number can match several files (e.g.
+    Type14h.xml and Type146.xml).
+    """
     lines = ["VERSION 18", "SIMULATION 0 8760 1"]
-    for unit, (type_, unit_body) in enumerate([(type_number, body), *more], start=1):
-        lines += [f"UNIT {unit} TYPE {type_} Unit {unit}", unit_body]
+    for unit, (name, unit_body) in enumerate([(proforma, body), *more], start=1):
+        type_number = re.match(r"type(\d+)", name, re.IGNORECASE).group(1)
+        lines += [
+            f"UNIT {unit} TYPE {type_number} Unit {unit}",
+            f"*$MODEL {name}.tmf",
+            unit_body,
+        ]
     return "\n".join([*lines, "END", ""])
 
 
 def _type14(values):
-    return _unit_deck(14, "\n".join([f"PARAMETERS {len(values)}", *values]))
+    return _unit_deck("Type14h", "\n".join([f"PARAMETERS {len(values)}", *values]))
 
 
 def _loads(text):
@@ -113,7 +123,7 @@ class TestCycleQuestions:
     def test_excess_parameters_warn(self, caplog):
         body = "\n".join(["PARAMETERS 2", "4.19", "1"])
         with caplog.at_level(logging.WARNING):
-            model = _loads(_unit_deck(647, body)).models.iloc[1]
+            model = _loads(_unit_deck("Type647", body)).models.iloc[1]
         assert model.parameters.size == 1
         assert "Unit 1: the deck has 2 parameters but Type647 has 1" in caplog.text
 
@@ -122,6 +132,20 @@ class TestCycleQuestions:
             model = _loads(_type14(["0", "nPlots", "2", "3"])).models.iloc[1]
         assert _parameter_values(model) == [0, 0, 2, 3]
         assert "nPlots" in caplog.text
+
+    def test_out_of_bounds_parameter_warns(self, caplog):
+        """A value out of a range with an infinite bound doesn't abort loading."""
+        with caplog.at_level(logging.WARNING):
+            model = _loads(_type14(["0", "0", "1", "5", "-2", "6"])).models.iloc[1]
+        assert _parameter_values(model) == [0, 0, 1, 5, 1, 6]
+        assert "Unit 1: parameter 5 (-2) is not set" in caplog.text
+        assert "0 hr <= value <= inf hr" in caplog.text
+
+    def test_out_of_bounds_initial_value_is_ignored(self):
+        """Same as above, for the initial value of an input."""
+        body = "PARAMETERS 1\n2\nINPUTS 4\n0,0 0,0 0,0 0,0\n20 -5 0.5 0.5"
+        model = _loads(_unit_deck("Type647", body)).models.iloc[1]
+        assert [float(i) for i in model.inputs.values()] == [20, 1000, 0.5, 0.5]
 
     def test_input_question(self):
         """The inputs of a printer are all connected, none to the question."""
@@ -133,7 +157,6 @@ class TestCycleQuestions:
         """Type24 asks one question for its inputs and its outputs."""
         integrator = "\n".join(
             [
-                "*$MODEL TYPE24.tmf",
                 "PARAMETERS 2",
                 "24",
                 "0",
@@ -145,7 +168,7 @@ class TestCycleQuestions:
         flow_diverter = "\n".join(
             ["PARAMETERS 1", "2", "INPUTS 4", "1,3 0,0 0,0 0,0", "0 0 0 0"]
         )
-        deck = _loads(_unit_deck(24, integrator, (647, flow_diverter)))
+        deck = _loads(_unit_deck("TYPE24", integrator, ("Type647", flow_diverter)))
         assert deck.models.iloc[1].inputs.size == 3
         assert [float(i) for i in deck.models.iloc[1].inputs.values()][:3] == [1, 2, 3]
         assert deck.models.iloc[2].inputs[0].predecessor.one_based_idx == 3
@@ -184,7 +207,7 @@ class TestCycleQuestions:
             ]
         )
         with caplog.at_level(logging.WARNING):
-            deck = Deck.loads(_unit_deck(24, body), proforma_root=tmp_path)
+            deck = Deck.loads(_unit_deck("Type24", body), proforma_root=tmp_path)
 
         model = deck.models.iloc[1]
         assert _parameter_values(model) == parameters
@@ -203,9 +226,9 @@ class TestCycleQuestions:
 
     def test_inputs_and_initial_values_on_one_line(self):
         """Initial values don't add inputs to a printer."""
-        pump = "\n".join(["*$MODEL Type647.tmf", "PARAMETERS 1", "2"])
+        pump = "\n".join(["PARAMETERS 1", "2"])
         printer = "INPUTS 2\n1,1 1,2 3 4"
-        text = str(_loads(_unit_deck(647, pump, (25, printer))))
+        text = str(_loads(_unit_deck("Type647", pump, ("Type25c", printer))))
         saved = parse(text).units[1].inputs
         assert [c.raw for c in saved.connections] == ["1,1", "1,2"]
 
@@ -225,7 +248,7 @@ class TestCycleQuestions:
         )
         body = "PARAMETERS 14\n5 0 2 1 1 1 0 1 1 1 0 1 30 -1"
         with caplog.at_level(logging.WARNING):
-            Deck.loads(_unit_deck(9, body), proforma_root=tmp_path)
+            Deck.loads(_unit_deck("Type9c", body), proforma_root=tmp_path)
         assert 'Unit 1: can\'t infer the answer to "How many modes?"' in caplog.text
 
     @pytest.mark.parametrize("keyword", ["PARAMETERS", "INPUTS"])
@@ -248,7 +271,7 @@ class TestCycleQuestions:
                 deck = _loads(_type14(["1"] * n_values))
             else:
                 body = [f"INPUTS {n_values}", *["0,0"] * n_values, *["1"] * n_values]
-                deck = _loads(_unit_deck(25, "\n".join(body)))
+                deck = _loads(_unit_deck("Type25c", "\n".join(body)))
             model = deck.models.iloc[1]
             assert getattr(model, keyword.lower()).size == n_values
             return n_calls
@@ -274,8 +297,8 @@ class TestCycleQuestions:
         heights = ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"]
         heater = ["2", "1", "3", "60", "4", "9000", "5", "6", "65", "7", "8000"]
         values = [*tank, *heights, *heater, "0", "21", "99"]
-        body = "\n".join(["*$MODEL Type4a.tmf", f"PARAMETERS {len(values)}", *values])
-        model = _loads(_unit_deck(4, body)).models.iloc[1]
+        body = "\n".join([f"PARAMETERS {len(values)}", *values])
+        model = _loads(_unit_deck("Type4a", body)).models.iloc[1]
         assert _parameter_values(model) == [float(v) for v in values]
         assert float(model.parameters["Height_of_node_6"]) == 0.6
         assert float(model.parameters["Set_point_temperature_for_element_1"]) == 60
