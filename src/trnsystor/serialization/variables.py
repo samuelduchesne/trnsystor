@@ -52,35 +52,52 @@ def serialize_parameters(obj: ParameterCollection) -> str:
 
 
 def _without_excess_inputs(
-    obj: InputCollection | InitialInputValuesCollection,
+    obj: InputCollection | InitialInputValuesCollection, min_inputs: int = 0
 ) -> list:
-    """Return the inputs to print, without the excess ones of printer-like types.
+    """Return the inputs to print, without the excess ones of simple printers.
 
-    A type is printer-like when the number of inputs is only asked as a question
-    (no parameter repeats it) and it has no outputs (no other unit can refer to
-    them). Only trailing unconnected inputs are dropped, so that the remaining
-    ones keep their position. At least the minimum size of the cycle is kept.
+    Trailing inputs are dropped as long as they belong to the cycle, are
+    unconnected and still have their proforma default as initial value (TRNSYS
+    holds an unconnected input at its initial value). The minimum size of the
+    cycle is always kept, and so are the first `min_inputs` inputs. Unconnected
+    inputs before a kept one stay, so that positions do not change.
+
+    This only applies to types where nothing else depends on the number of inputs
+    or on their positions, like Type25: the input cycle is sized by a question, is
+    the only cycle of the proforma, and the type has no outputs and no special
+    cards. Type46, for example, is left as is because its parameters and its
+    LABELS card refer to inputs.
+
+    Args:
+        obj: The inputs or initial input values of a model.
+        min_inputs: Number of leading inputs to keep in any case, because the
+            deck refers to them elsewhere.
     """
     inputs = list(obj.values())
     model = inputs[0]._require_model()
-    cycles = [cycle for cycle in model._meta.cycles if cycle.role == "input"]
+    cycles = model._meta.cycles
     if (
         len(cycles) != 1
         or not cycles[0].is_question
         or len(cycles[0].idxs) != 1
         or model.outputs.size > 0
+        or model.special_cards.size > 0
     ):
         return inputs
 
-    min_size = max(cycles[0].cycles[0].default, 1)
+    n_fixed = sum(not v._iscycle for v in inputs)
+    min_size = max(n_fixed + cycles[0].cycles[0].default, min_inputs, 1)
     while (
-        len(inputs) > min_size and inputs[-1]._iscycle and not inputs[-1].is_connected
+        len(inputs) > min_size
+        and inputs[-1]._iscycle
+        and not inputs[-1].is_connected
+        and inputs[-1].value == inputs[-1].default
     ):
         inputs.pop()
     return inputs
 
 
-def serialize_inputs(obj: InputCollection) -> str:
+def serialize_inputs(obj: InputCollection, min_inputs: int = 0) -> str:
     """Return deck representation of InputCollection."""
     from trnsystor.statement import Constant, Equation
     from trnsystor.typevariable import TypeVariable
@@ -88,7 +105,7 @@ def serialize_inputs(obj: InputCollection) -> str:
     if obj.size == 0:
         return ""
 
-    inputs = _without_excess_inputs(obj)
+    inputs = _without_excess_inputs(obj, min_inputs)
     head = f"INPUTS {len(inputs)}\n"
     _ins = []
     for input in inputs:
@@ -135,7 +152,9 @@ def _input_help_text(input_type) -> str:
     )
 
 
-def serialize_initial_input_values(obj: InitialInputValuesCollection) -> str:
+def serialize_initial_input_values(
+    obj: InitialInputValuesCollection, min_inputs: int = 0
+) -> str:
     """Return deck representation of InitialInputValuesCollection."""
     from trnsystor.quantity import Quantity
 
@@ -148,7 +167,7 @@ def serialize_initial_input_values(obj: InitialInputValuesCollection) -> str:
             v.value.m if isinstance(v.value, Quantity) else v.value,
             f"! {v.name}",
         )
-        for v in _without_excess_inputs(obj)
+        for v in _without_excess_inputs(obj, min_inputs)
     ]
     core = _tabulate.tabulate(input_tuples, tablefmt="plain", numalign="left")
     return head + core + "\n"

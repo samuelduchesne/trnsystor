@@ -1,7 +1,12 @@
 """Tests for unconnected, variable-count inputs in the deck (issue #28)."""
 
+from pathlib import Path
+
 import pytest
 
+from trnsystor.controlcards import ControlCards
+from trnsystor.deck import Deck
+from trnsystor.statement import NoCheck
 from trnsystor.trnsysmodel import TrnsysModel
 
 INPUT_FILES = "tests/input_files"
@@ -33,9 +38,8 @@ def _initial_rows(model):
     return [tuple(part.strip() for part in row.split("!")) for row in rows]
 
 
-@pytest.mark.parametrize("xml", ["Type25c.xml", "Type46a.xml"])
-def test_printer_drops_trailing_unconnected_inputs(pipe, xml):
-    printer = _model(xml, PRINTER_QUESTION, 6)
+def test_printer_drops_trailing_unconnected_inputs(pipe):
+    printer = _model("Type25c.xml", PRINTER_QUESTION, 6)
     for i in range(3):
         pipe.outputs[i].connect_to(printer.inputs[i])
 
@@ -54,7 +58,7 @@ def test_printer_keeps_unconnected_input_between_connected_ones(pipe):
     printer = _model("Type25c.xml", PRINTER_QUESTION, 5)
     pipe.outputs[0].connect_to(printer.inputs[0])
     pipe.outputs[1].connect_to(printer.inputs[2])
-    for i in range(5):
+    for i in range(3):
         printer.initial_input_values[i] = f"label{i + 1}"
 
     count, rows = _input_rows(printer)
@@ -84,6 +88,82 @@ def test_printer_without_connections_keeps_minimum_size():
     assert len(_initial_rows(printer)) == 1
 
 
+def test_printer_keeps_input_with_custom_initial_value(pipe):
+    printer = _model("Type25c.xml", PRINTER_QUESTION, 6)
+    pipe.outputs[0].connect_to(printer.inputs[0])
+    printer.initial_input_values[3] = "custom"
+
+    assert _input_rows(printer) == (4, [f"{pipe.unit_number},1"] + ["0,0"] * 3)
+    assert [value for value, _ in _initial_rows(printer)] == [
+        "label",
+        "label",
+        "label",
+        "custom",
+    ]
+
+
+def test_numeric_sink_keeps_input_with_custom_initial_value(tmp_path):
+    """An unconnected input is held at its initial value by TRNSYS."""
+    xml = Path(f"{INPUT_FILES}/Type25c.xml").read_text()
+    xml = xml.replace("<type>string</type>", "<type>real</type>", 1)
+    xml = xml.replace("<default>label</default>", "<default>0</default>", 1)
+    path = tmp_path / "sink.xml"
+    path.write_text(xml)
+    sink = TrnsysModel.from_xml(path)
+    sink.inputs[PRINTER_QUESTION] = 5
+    assert _input_rows(sink)[0] == 1
+
+    sink.inputs["Input_to_be_printed_3"] = 20
+    assert _input_rows(sink)[0] == len(_initial_rows(sink)) == 3
+
+
+def test_minimum_size_does_not_count_fixed_inputs(tmp_path):
+    xml = Path(f"{INPUT_FILES}/Type25c.xml").read_text()
+    variable = xml[xml.index("<variable>") : xml.index("</variable>")] + "</variable>"
+    fixed = "".join(
+        variable.replace("Input to be printed", f"Fixed {i}").replace(
+            "<order>1</order>", f"<order>{i}</order>"
+        )
+        for i in (1, 2)
+    )
+    xml = xml.replace(
+        variable, fixed + variable.replace("<order>1</order>", "<order>3</order>")
+    )
+    cycles = xml.index("<cycles>")
+    xml = xml[:cycles] + xml[cycles:].replace("Row>1<", "Row>3<")
+    path = tmp_path / "printer.xml"
+    path.write_text(xml)
+    printer = TrnsysModel.from_xml(path)
+    printer.inputs[PRINTER_QUESTION] = 4
+
+    assert _input_rows(printer)[0] == 3
+    assert [name for _, name in _initial_rows(printer)] == [
+        "Fixed 1",
+        "Fixed 2",
+        "Input to be printed-1",
+    ]
+
+
+def test_deck_keeps_inputs_named_by_nocheck(pipe):
+    printer = _model("Type25c.xml", PRINTER_QUESTION, 6)
+    other = _model("Type25c.xml", PRINTER_QUESTION, 6)
+    for model in (printer, other):
+        pipe.outputs[0].connect_to(model.inputs[0])
+    cards = ControlCards.basic_template()
+    cards.set_statement(NoCheck(inputs=[printer.inputs[4]]))
+    deck = Deck("test", control_cards=cards, models=[pipe, printer, other])
+
+    text = str(deck)
+    assert f"{printer.unit_number}, 5" in text
+    for model, size in ((printer, 5), (other, 1)):
+        block = text[text.index(f"UNIT {model.unit_number} ") :]
+        block = block[: block.index("*** External files")]
+        inputs, initial_values = block.split("INPUTS ")[1].split("*** INITIAL")
+        assert int(inputs.split()[0]) == size
+        assert len(inputs.splitlines()) == size + 1
+        assert initial_values.count("! Input to be printed") == size
+
+
 @pytest.mark.parametrize(
     ("xml", "question", "n"),
     [
@@ -91,6 +171,8 @@ def test_printer_without_connections_keeps_minimum_size():
         ("Type951.xml", None, None),
         # one output per input: other units may refer to them by number
         ("TYPE24.xml", INTEGRATOR_QUESTION, 4),
+        # parameters and the LABELS card refer to inputs by number
+        ("Type46a.xml", PRINTER_QUESTION, 6),
         # input count is also declared by a parameter
         ("Type65d.xml", None, None),
         ("Type647.xml", None, None),

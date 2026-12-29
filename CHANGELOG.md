@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Printers (e.g. Type25, Type46) no longer write trailing unconnected inputs, nor their initial values, to the deck file when the number of variables to print exceeds the number connected ([#28](https://github.com/samuelduchesne/trnsystor/issues/28)).
+- Type25 printers no longer write trailing inputs that are unconnected and left at their default, nor their initial values, to the deck file when the number of variables to print exceeds the number connected ([#28](https://github.com/samuelduchesne/trnsystor/issues/28)).
 
 ## [1.5.0] - 2026-10-25
 
