@@ -82,6 +82,8 @@ class TypeVariable:
         """
         super().__init__()
         self._is_question = False
+        # number of variables in the deck that a question was answered from
+        self._deck_count: int | None = None
         self._iscycle = False
         self._iscyclebase = False
         self._idx: int | None = None  # precomputed index

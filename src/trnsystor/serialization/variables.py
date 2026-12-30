@@ -14,6 +14,12 @@ if TYPE_CHECKING:
     from trnsystor.collections.parameter import ParameterCollection
     from trnsystor.collections.specialcards import SpecialCardsCollection
 
+# Types whose excess inputs are left out of the deck. The shape of a proforma is
+# not enough to tell: a plain parameter of any other type may hold the number of
+# inputs or the position of one. Before adding a type number here, check that none
+# of its parameters does, in any mode of the type.
+_TRIMMABLE_PRINTER_TYPES = frozenset({25})
+
 
 def serialize_parameters(obj: ParameterCollection) -> str:
     """Return deck representation of ParameterCollection."""
@@ -54,7 +60,54 @@ def serialize_parameters(obj: ParameterCollection) -> str:
     return head + params_str + "\n"
 
 
-def serialize_inputs(obj: InputCollection) -> str:
+def _without_excess_inputs(
+    obj: InputCollection | InitialInputValuesCollection, min_inputs: int = 0
+) -> list:
+    """Return the inputs to print, without the excess ones of printers.
+
+    Trailing inputs are dropped as long as they belong to the cycle, are
+    unconnected and still have their proforma default as initial value (TRNSYS
+    holds an unconnected input at its initial value). The minimum size of the
+    cycle is always kept, and so are the first `min_inputs` inputs. Unconnected
+    inputs before a kept one stay, so that positions do not change.
+
+    This only applies to the types in `_TRIMMABLE_PRINTER_TYPES`, and only if
+    their proforma confirms that nothing else depends on the number of inputs or
+    on their positions: the input cycle is sized by a question, is the only cycle,
+    and the type has no outputs and no special cards. Type46, for example, is left
+    as is because its parameters and its LABELS card refer to inputs.
+
+    Args:
+        obj: The inputs or initial input values of a model.
+        min_inputs: Number of leading inputs to keep in any case, because the
+            deck refers to them elsewhere.
+    """
+    inputs = list(obj.values())
+    model = inputs[0]._require_model()
+    cycles = model._meta.cycles
+    if (
+        len(cycles) != 1
+        or not cycles[0].is_question
+        or len(cycles[0].idxs) != 1
+        or model.outputs.size > 0
+        or model.special_cards.size > 0
+        or model.type_number not in _TRIMMABLE_PRINTER_TYPES
+    ):
+        return inputs
+
+    n_fixed = sum(not v._iscycle for v in inputs)
+    min_size = max(n_fixed + cycles[0].cycles[0].default, min_inputs, 1)
+    while (
+        len(inputs) > min_size
+        and inputs[-1]._iscycle
+        and not inputs[-1].is_connected
+        and inputs[-1].value == inputs[-1].default
+    ):
+        inputs.pop()
+    return inputs
+
+
+def serialize_inputs(obj: InputCollection, min_inputs: int = 0) -> str:
     """Return deck representation of InputCollection."""
     from trnsystor.statement import Constant, Equation
     from trnsystor.typevariable import TypeVariable
@@ -62,9 +115,10 @@ def serialize_inputs(obj: InputCollection) -> str:
     if obj.size == 0:
         return ""
 
-    head = f"INPUTS {obj.size}\n"
+    inputs = _without_excess_inputs(obj, min_inputs)
+    head = f"INPUTS {len(inputs)}\n"
     _ins = []
-    for input in obj.values():
+    for input in inputs:
         if input.is_connected:
             if isinstance(input.predecessor, Equation | Constant):
                 _ins.append(
@@ -108,7 +162,9 @@ def _input_help_text(input_type) -> str:
     )
 
 
-def serialize_initial_input_values(obj: InitialInputValuesCollection) -> str:
+def serialize_initial_input_values(
+    obj: InitialInputValuesCollection, min_inputs: int = 0
+) -> str:
     """Return deck representation of InitialInputValuesCollection."""
     from trnsystor.quantity import Quantity
 
@@ -121,7 +177,7 @@ def serialize_initial_input_values(obj: InitialInputValuesCollection) -> str:
             v.value.m if isinstance(v.value, Quantity) else v.value,
             f"! {v.name}",
         )
-        for v in obj.values()
+        for v in _without_excess_inputs(obj, min_inputs)
     ]
     core = _tabulate.tabulate(input_tuples, tablefmt="plain", numalign="left")
     return head + core + "\n"

@@ -614,3 +614,18 @@ def test_parameters_that_do_not_match_the_proforma(
     deck = loads("\n".join(lines) + "\n")
     assert units_of(deck) == [[expected]]
     assert "18 parameters" in caplog.text
+
+
+def test_equation_by_index_skips_questions():
+    """An equation assigned by position replaces the slot a value would."""
+    model = TrnsysModel.from_xml("tests/input_files/Type14h.xml")
+    params = model.parameters
+    names = list(params)
+    (question,) = [key for key in params.data if key not in names]
+    # put the question first, so that raw and visible positions differ
+    params.data = {question: params.data[question], **params.data}
+
+    params[0] = Equation.from_expression("x = 1")
+
+    assert isinstance(params.data[names[0]], Equation)
+    assert not isinstance(params.data[question], Equation)

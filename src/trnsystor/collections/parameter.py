@@ -10,7 +10,7 @@ class ParameterCollection(VariableCollection):
     def __setitem__(self, key, value):
         """Replace the named slot even when assigning an equation by index."""
         if isinstance(key, int) and isinstance(value, Equation):
-            key = list(self.data)[key]
+            key = list(self)[key]
         super().__setitem__(key, value)
 
     def __repr__(self):
@@ -26,11 +26,3 @@ class ParameterCollection(VariableCollection):
         from trnsystor.serialization.variables import serialize_parameters
 
         return serialize_parameters(self)
-
-    @property
-    def size(self):
-        """Return the number of parameters written to the deck."""
-        return sum(
-            isinstance(param, Equation) or not param._is_question
-            for param in self.values()
-        )

@@ -129,6 +129,52 @@ class TestTrnsysModel:
 
         assert weather_type.outputs[26].name == "Beam radiation for surface-2"
 
+    def test_cycles_interleave_rows(self):
+        """Rows of the same cycle repeat together (issue #25)."""
+        model = TrnsysModel.from_xml("tests/input_files/Type14h.xml")
+        question = next(k for k, v in model.parameters.data.items() if v._is_question)
+        model.parameters[question] = 3
+
+        names = [p.name for p in model.parameters.values() if not p._is_question]
+        assert names == [
+            "Initial value of time",
+            "Initial value of function",
+            "Time at point-1",
+            "Value at point-1",
+            "Time at point-2",
+            "Value at point-2",
+            "Time at point-3",
+            "Value at point-3",
+        ]
+        assert str(model.parameters).startswith("PARAMETERS 8\n")
+
+    def test_cycles_do_not_overlap_next_rows(self, tank_type):
+        """Variables that follow a cycle stay after its last repetition."""
+        tank_type.parameters[
+            "How_many_temperature_levels_nodes_should_be_used_in_the_tank_"
+        ] = 3
+        assert [p.name for p in tank_type.parameters[4:9]] == [
+            "Tank loss coefficient",
+            "Height of node-1",
+            "Height of node-2",
+            "Height of node-3",
+            "Auxiliary heater mode",
+        ]
+
+    @pytest.mark.parametrize("n_nodes", [5, 15])
+    def test_resize_cycle_of_copy(self, pipe_type, n_nodes):
+        """The cycles of a copy can be resized, independently of the original."""
+        size = pipe_type.parameters.size
+        n_default = int(pipe_type.parameters["Number_of_Radial_Soil_Nodes"])
+        pipe_type.parameters["Radial_Distance_of_Node_1"] = 0.5
+        new = pipe_type.copy()
+        new.parameters["Number_of_Radial_Soil_Nodes"] = n_nodes
+
+        assert new.parameters.size == size - n_default + n_nodes
+        assert float(new.parameters["Radial_Distance_of_Node_1"]) == 0.5
+        assert all(p.model is new for p in new.parameters.values())
+        assert pipe_type.parameters.size == size
+
     def test_unknown_tag_warns(self, tank_type, caplog):
         """Unknown tags in a proforma should log a warning, not block."""
         import logging
@@ -272,6 +318,53 @@ class TestTrnsysModel:
         assert tank_type.parameters[attr_name].value == Q_.__class__(
             new_value, Q_.units
         )
+
+    def test_derivatives_exclude_cycle_question(self, tank_type):
+        """The cycle question is not counted, iterated or printed (#190)."""
+        derivatives = tank_type.derivatives
+
+        assert derivatives.size == 1
+        assert [d.name for d in derivatives.values()] == [
+            "Initial temperature of node-1"
+        ]
+        assert derivatives[0].name == "Initial temperature of node-1"
+        assert derivatives._to_deck().splitlines() == [
+            "DERIVATIVES 1",
+            "50  ! Initial temperature of node-1",
+        ]
+
+    def test_set_derivative_cycle_question(self, tank_type):
+        """The question stays settable and drives the number of derivatives."""
+        question = "How_many_temperature_levels_nodes_should_be_used_in_the_tank_"
+        tank_type.derivatives[question] = 3
+
+        assert tank_type.derivatives[question].value.m == 3
+        assert tank_type.derivatives.size == 3
+        for i, derivative in enumerate(tank_type.derivatives.values()):
+            assert tank_type.derivatives[i] is derivative
+        assert tank_type.derivatives._to_deck().splitlines() == [
+            "DERIVATIVES 3",
+            "50  ! Initial temperature of node-1",
+            "50  ! Initial temperature of node-2",
+            "50  ! Initial temperature of node-3",
+        ]
+
+    @pytest.mark.parametrize(
+        "xml",
+        sorted(Path("tests/input_files").glob("*.xml")),
+        ids=lambda path: path.stem,
+    )
+    def test_cycle_question_not_in_deck(self, xml):
+        """Cycle questions never appear in any block of the deck (#21, #190)."""
+        model = TrnsysModel.from_xml(xml)
+        deck = model._to_deck()
+        questions = [
+            sub_cycle.question
+            for cycle in model._meta.cycles
+            if cycle.is_question
+            for sub_cycle in cycle.cycles
+        ]
+        assert [q for q in questions if q in deck] == []
 
     def test_trnsysmodel_repr(self, tank_type):
         """Test the __repr__ for :class:`TrnsysModel`."""
@@ -679,6 +772,85 @@ class TestTrnsysModel:
         from trnsystor.utils import get_int_from_rgb
 
         assert get_int_from_rgb((211, 122, 145)) == 9534163
+
+
+class TestCycleQuestionInCollections:
+    """Cycle questions are reachable by name only, in every collection (#190)."""
+
+    @pytest.fixture(
+        params=[
+            ("TYPE24", "inputs"),
+            ("TYPE24", "initial_input_values"),
+            ("TYPE24", "outputs"),
+            ("Type14h", "parameters"),
+            ("Type4a", "outputs"),
+            ("Type4a", "parameters"),
+            ("Type4a", "derivatives"),
+        ],
+        ids="-".join,
+    )
+    def case(self, request):
+        """Return a model, a collection name, its question key and variables."""
+        xml, name = request.param
+        model = TrnsysModel.from_xml(f"tests/input_files/{xml}.xml")
+        data = getattr(model, name).data
+        (question,) = [key for key, var in data.items() if var._is_question]
+        return model, name, question, [v for v in data.values() if not v._is_question]
+
+    def test_count_and_iteration(self, case):
+        model, name, question, variables = case
+        collection = getattr(model, name)
+
+        assert list(collection.values()) == variables
+        assert question not in list(collection)
+        assert len(collection) == collection.size == len(variables)
+
+    def test_positional_get(self, case):
+        model, name, _, variables = case
+        collection = getattr(model, name)
+
+        assert [collection[i] for i in range(len(variables))] == variables
+        assert collection[-1] is variables[-1]
+        assert collection[:] == variables
+        with pytest.raises(IndexError):
+            collection[len(variables)]
+
+    def test_positional_set(self, case):
+        model, name, question, variables = case
+        collection = getattr(model, name)
+        answer = collection[question].value.m
+
+        for value in (5, collection[question].value):
+            with pytest.raises(IndexError):
+                collection[len(variables)] = value
+        assert getattr(model, name)[question].value.m == answer
+        assert getattr(model, name).size == len(variables)
+
+        collection[-1] = 1
+        assert variables[-1].value.m == 1
+
+    def test_question_by_name(self, case):
+        model, name, question, variables = case
+
+        assert question in getattr(model, name)
+        getattr(model, name)[question] = 3
+        assert getattr(model, name)[question].value.m == 3
+        assert getattr(model, name).size > len(variables)
+
+    def test_copy_keeps_question(self, case):
+        model, name, question, variables = case
+        collection = getattr(model, name)
+        updated = type(collection)()
+        updated.update(collection)
+
+        for new in (collection.copy(), updated, getattr(model.copy(), name)):
+            assert question in new
+            assert new.size == len(variables)
+
+    def test_connect_to_question_raises(self, tank_type, pipe_type):
+        with pytest.raises(IndexError):
+            tank_type.connect_to(pipe_type, mapping={tank_type.outputs.size: 0})
+        assert not tank_type.is_connected
 
 
 class TestStatements:
@@ -1195,3 +1367,13 @@ class TestStudioCanvas:
         pipe_type2.connect_to(tank_type2, mapping={0: 0, 1: 1})
 
         print(pipe_type2.link_styles)
+
+
+def test_collection_tolerates_values_without_question_flag(tank_type):
+    """A slot holding an object that is not a TypeVariable is still iterated."""
+    key = next(iter(tank_type.parameters))
+    size = tank_type.parameters.size
+    tank_type.parameters.data[key] = Constant("n = 1")
+
+    assert key in list(tank_type.parameters)
+    assert len(tank_type.parameters) == size

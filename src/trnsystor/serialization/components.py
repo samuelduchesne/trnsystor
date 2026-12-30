@@ -12,8 +12,18 @@ if TYPE_CHECKING:
     from trnsystor.trnsysmodel import TrnsysModel
 
 
-def serialize_trnsys_model(obj: TrnsysModel) -> str:
-    """Return deck representation of TrnsysModel."""
+def serialize_trnsys_model(obj: TrnsysModel, min_inputs: int = 0) -> str:
+    """Return deck representation of TrnsysModel.
+
+    Args:
+        obj: The model.
+        min_inputs: Number of leading inputs to print even if they are in excess.
+    """
+    from trnsystor.serialization.variables import (
+        serialize_initial_input_values,
+        serialize_inputs,
+    )
+
     unit_type = f"UNIT {obj.unit_number} TYPE  {obj.type_number} {obj.name}\n"
     studio = obj.studio
     params = obj.parameters
@@ -27,8 +37,8 @@ def serialize_trnsys_model(obj: TrnsysModel) -> str:
         str(unit_type)
         + str(studio)
         + str(params)
-        + str(inputs)
-        + str(initial_input_values)
+        + serialize_inputs(inputs, min_inputs)
+        + serialize_initial_input_values(initial_input_values, min_inputs)
         + str(special_cards)
         + str(derivatives)
         + str(externals)

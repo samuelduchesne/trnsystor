@@ -78,6 +78,11 @@ class TypeCycle:
         )
 
     @property
+    def n_rows(self):
+        """Number of TypeVariables repeated together by this cycle."""
+        return max(0, int(str(self.lastRow)) - int(str(self.firstRow)) + 1)
+
+    @property
     def is_question(self):
         """Return True if self is a question."""
         return (
