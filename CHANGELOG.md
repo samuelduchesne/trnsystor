@@ -10,8 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Cycle questions (e.g. the number of tank nodes) are no longer written as an extra row in the `DERIVATIVES` block. In every collection (inputs, initial input values, outputs, parameters and derivatives), they are no longer counted, iterated or reachable by position, only by name ([#190](https://github.com/samuelduchesne/trnsystor/issues/190)).
-- Resizing a cycle of a copied model (`model.copy()`) no longer raises an `AssertionError` (#25).
-- Setting a value outside of a range that has an infinite bound raises the intended `ValueError` instead of an `OverflowError`. Such a value in a deck no longer aborts loading (#25).
 - Repeated parameters now follow deck order. After changing the count, Type14h time/value pairs stay together and Type4a node heights precede the heater settings. Scripts that set these parameters by position may need to update their indices. The same applies to repeated inputs, outputs and derivatives, and to other types such as Type9c, Type15, Type158 and Type647: for instance, `outputs[1]` of a Type647 is now `Outlet Flowrate-1` instead of `Outlet Temperature-2` (#25).
 - Loading a deck now keeps every parameter and input of the units whose number of variables is implied by a proforma question, such as Type14 forcing functions and printers, even beyond the limits of the proforma. Previously a value was mistaken for the answer to the question (#25).
 - Loading a deck logs a warning when a parameter value can't be set, or when the number of parameters or inputs of a unit doesn't match its proforma, such as an incomplete or oversized cycle, or counts that imply different answers to the same question (#25).
