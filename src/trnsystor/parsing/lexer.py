@@ -189,7 +189,9 @@ def _classify_line(line: str, line_number: int) -> Token:
     if kind is not None:
         # Payload is everything after the keyword
         rest = content[len(first_word) :].strip()
-        return Token(kind, rest, line_number, raw)
+        # ``END = 8760`` assigns a variable; no control card takes ``=`` first
+        if not rest.startswith("="):
+            return Token(kind, rest, line_number, raw)
 
     # Data line (parameter values, equation expressions, etc.)
     return Token(TokenKind.DATA_LINE, content, line_number, raw)
