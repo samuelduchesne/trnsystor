@@ -49,9 +49,10 @@ from trnsystor.statement import (
     Width,
 )
 from trnsystor.trnsysmodel import TrnsysModel
-from trnsystor.utils import find_closest, get_rgb_from_int
+from trnsystor.utils import find_closest, get_rgb_from_int, standardize_name
 
 if TYPE_CHECKING:
+    from trnsystor.collections.parameter import ParameterCollection
     from trnsystor.component import Component
     from trnsystor.deck import Deck
     from trnsystor.parsing.tokens import (
@@ -199,6 +200,43 @@ def _build_components(
         _build_user_constants_block(uc_block, dck, ctx)
 
 
+def _implicit_parameters(
+    component: TrnsysModel, values: tuple[str, ...]
+) -> tuple[ParameterCollection | None, tuple[str, ...]]:
+    """Fit complete repetitions of a single question-driven parameter cycle."""
+    cycles = [c for c in component._meta.cycles if c.role == "parameter"]
+    if len(cycles) != 1 or not cycles[0].is_question or len(cycles[0].cycles) != 1:
+        return None, values
+
+    cycle = cycles[0]
+    rows = cycle.idxs
+    if not rows:
+        return None, values
+
+    group = cycle.cycles[0]
+    params = component.parameters
+    fixed = sum(not p._iscycle and not p._is_question for p in params.values())
+    repeats = (len(values) - fixed) // len(rows)
+    repeats = max(int(group.minSize), min(repeats, int(group.maxSize)))
+    params[standardize_name(group.question)] = repeats
+
+    # Setting the Studio question rebuilds the collection without using a deck value.
+    params = component.parameters
+    excess = len(values) - params.size
+    if excess > 0:
+        log.warning(
+            "Unit %d: keeping %d of %d parameter values to fit complete cycles "
+            "within the proforma limits.",
+            component.unit_number,
+            params.size,
+            len(values),
+        )
+        # Type4a has fixed heater settings after the repeated node heights.
+        end = rows[0] + repeats * len(rows)
+        values = values[:end] + values[end + excess :]
+    return params, values
+
+
 def _build_unit(
     ub: ParsedUnitBlock,
     dck: Deck,
@@ -237,9 +275,12 @@ def _build_unit(
 
     # Apply parameter values
     if ub.parameters and component._meta and component._meta.variables:
-        for i, val in enumerate(ub.parameters.values):
+        params, values = _implicit_parameters(component, ub.parameters.values)
+        for i, val in enumerate(values):
             with contextlib.suppress(ValueError, KeyError, IndexError):
-                component.parameters[i] = float(val)
+                # Explicit cycle lengths can change as parameters are assigned.
+                target = component.parameters if params is None else params
+                target[i] = float(val)
 
     dck.update_models(component)
 

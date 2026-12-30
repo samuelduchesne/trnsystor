@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Repeated parameters now follow deck order. After changing the count, Type14h time/value pairs stay together and Type4a node heights precede the heater settings. Scripts that set these parameters by position may need to update their indices. Loading an incomplete or oversized cycle now keeps the complete groups that fit and logs a warning when values are discarded.
+
 ## [1.5.0] - 2026-10-25
 
 ### Added
