@@ -2,7 +2,6 @@
 
 import collections
 import copy
-import itertools
 import logging
 from pathlib import Path
 
@@ -513,7 +512,7 @@ class TrnsysModel(Component):
             (attr, self._meta[store][attr])
             for attr in sorted(
                 self._get_filtered_types(class_name, store),
-                key=lambda key: self._meta[store][key]._sort_key,
+                key=lambda key: self._meta[store][key].order,
             )
         )
 
@@ -543,14 +542,8 @@ class TrnsysModel(Component):
         }
         # repeat cycle variables n times
         for cycle in cycles.values():
-            idxs = cycle.idxs
-            # get list of variables that are not cycles
-            items = [
-                output_dict.get(id(key))
-                for key in [
-                    [i for i in output_dict.values() if not i._iscycle][i] for i in idxs
-                ]
-            ]
+            bases = [v for v in output_dict.values() if not v._iscycle]
+            items = [bases[i] for i in cycle.idxs]
             if cycle.is_question:
                 n_times = []
                 for sub_cycle in cycle.cycles:
@@ -610,54 +603,38 @@ class TrnsysModel(Component):
                     )
                     for cycle in cycle.cycles
                 ]
-            item: TypeVariable
-            mydict = {
-                key: self._meta.variables.pop(key)
-                for key in dict(
-                    filter(
-                        lambda kv: kv[1].role == type_ and kv[1]._iscycle,
-                        self._meta.variables.items(),
-                    )
-                )
-            }
-            # pop output_dict items
-            [
-                output_dict.pop(key)
-                for key in dict(
-                    filter(
-                        lambda kv: kv[1].role == type_ and kv[1]._iscycle,
-                        self._meta.variables.items(),
-                    )
-                )
-            ]
-            # the rows of a sub-cycle share its size and are repeated together
-            items_iter = iter(items)
-            items_list = []
-            for sub_cycle, n_time in zip(cycle.cycles, n_times, strict=False):
-                rows = list(itertools.islice(items_iter, sub_cycle.n_rows))
-                items_list.extend((row, n_time, rows[0]) for row in rows)
-            keys = {value.name: key for key, value in mydict.items()}
-            for item_or_none, n_time, first_row in items_list:
-                assert item_or_none is not None
-                item = item_or_none
-                item._iscyclebase = True
-                basename = str(item.name)
-                item_base = self._meta.variables.get(id(item))
-                for n, _ in enumerate(range(int(n_time)), start=1):
-                    existing = keys.get(f"{basename}-{n}")
-                    if existing is not None:
-                        item = mydict.get(existing, item_base.copy())
-                    else:
-                        item = item_base.copy() if item_base else item
-                    assert item is not None
-                    item._iscyclebase = False  # return it back to False
-                    if item._iscycle:
-                        self._meta.variables.update({id(item): item})
-                    else:
-                        item.name = str(basename) + f"-{n}"
-                        item._cycle_key = (first_row.order, n, item.order)
-                        item._iscycle = True
-                        self._meta.variables.update({id(item): item})
+            previous = {}
+            for key, var in list(self._meta.variables.items()):
+                if var.role == type_ and var._iscycle:
+                    previous[var.name] = self._meta.variables.pop(key)
+
+            for base in items:
+                base._iscyclebase = True
+
+            for base, n, order in self._cycle_rows(cycle, items, n_times):
+                name = f"{base.name}-{n}"
+                item = previous.get(name)
+                if item is None:
+                    item = base.copy()
+                    item.name = name
+                    item._iscyclebase = False
+                    item._iscycle = True
+                    item.order = order
+                self._meta.variables[id(item)] = item
+
+    @staticmethod
+    def _cycle_rows(cycle, items, n_times):
+        """Yield the base variable, repetition number and sort order of each row."""
+        start = 0
+        for sub_cycle, count in zip(cycle.cycles, n_times, strict=True):
+            rows = items[start : start + sub_cycle.n_rows]
+            start += sub_cycle.n_rows
+            # Type14h repeats (time, value) together. Insert each extra
+            # group at the last row's order so the stable sort keeps the
+            # pairs together, ahead of any trailing fixed variables.
+            for n in range(1, int(count) + 1):
+                for base in rows:
+                    yield base, n, base.order if n == 1 else rows[-1].order
 
     def _answer_cycle_question(self, role, count):
         """Answer the cycle question of *role* so that it holds *count* variables.
