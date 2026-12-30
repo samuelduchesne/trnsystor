@@ -22,7 +22,14 @@ class VariableCollection(collections.UserDict):
 
     def __iter__(self):
         """Iterate over variables except questions."""
-        return iter({k: v for k, v in self.data.items() if not v._is_question})
+        # A slot can hold something else than a TypeVariable (e.g. an Equation).
+        return iter(
+            {
+                k: v
+                for k, v in self.data.items()
+                if not getattr(v, "_is_question", False)
+            }
+        )
 
     def __len__(self):
         """Return the number of variables excluding questions."""

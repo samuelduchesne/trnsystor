@@ -1189,3 +1189,13 @@ class TestStudioCanvas:
         pipe_type2.connect_to(tank_type2, mapping={0: 0, 1: 1})
 
         print(pipe_type2.link_styles)
+
+
+def test_collection_tolerates_values_without_question_flag(tank_type):
+    """A slot holding an object that is not a TypeVariable is still iterated."""
+    key = next(iter(tank_type.parameters))
+    size = tank_type.parameters.size
+    tank_type.parameters.data[key] = Constant("n = 1")
+
+    assert key in list(tank_type.parameters)
+    assert len(tank_type.parameters) == size
