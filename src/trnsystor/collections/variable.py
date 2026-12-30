@@ -12,7 +12,38 @@ class VariableCollection(collections.UserDict):
     """A collection of :class:`VariableType` as a dict.
 
     Handles getting and setting variable values.
+
+    Hint:
+        A cycle ``question`` (e.g. the number of variables printed by Type15) is not
+        a variable of the component: iterating, counting, indexing by position and
+        slicing ignore it. It can only be accessed by name, to modify the number of
+        variables: `.inputs["How_many_variables_are_to_be_printed_by_this_component_"]`.
     """
+
+    def __iter__(self):
+        """Iterate over variables except questions."""
+        # A slot can hold something else than a TypeVariable (e.g. an Equation).
+        return iter(
+            {
+                k: v
+                for k, v in self.data.items()
+                if not getattr(v, "_is_question", False)
+            }
+        )
+
+    def __len__(self):
+        """Return the number of variables excluding questions."""
+        return sum(1 for _ in self)
+
+    def _lookup(self, key):
+        """Return the variable at `key`: a name, or a position excluding questions."""
+        return self.data[key] if isinstance(key, str) else list(self.values())[key]
+
+    def update(self, other=(), /, **kwargs):
+        """Update from `other`, questions included."""
+        if isinstance(other, VariableCollection):
+            other = other.data
+        super().update(other, **kwargs)
 
     def __getattr__(self, key):
         """Get attribute."""
@@ -26,13 +57,9 @@ class VariableCollection(collections.UserDict):
 
     def __getitem__(self, key):
         """Get item."""
-        if isinstance(key, int):
-            value = list(self.data.values())[key]
-        elif isinstance(key, slice):
-            value = list(self.data.values()).__getitem__(key)
-        else:
-            value = super().__getitem__(key)
-        return value
+        if isinstance(key, int | slice):
+            return self._lookup(key)
+        return super().__getitem__(key)
 
     def __setattr__(self, key, value):
         """Set attribute."""
@@ -48,22 +75,14 @@ class VariableCollection(collections.UserDict):
             super().__setitem__(key, value)
         elif isinstance(value, int | float | str):
             """a str, float, int, etc. is passed"""
-            existing = (
-                self.data[key]
-                if isinstance(key, str)
-                else list(self.data.values())[key]
-            )
+            existing = self._lookup(key)
             value = _parse_value(
                 value, existing.type, existing.unit, (existing.min, existing.max)
             )
             existing.__setattr__("value", value)
             self._invalidate_model_cache(existing)
         elif isinstance(value, Quantity):
-            existing_q = (
-                self.data[key]
-                if isinstance(key, str)
-                else list(self.data.values())[key]
-            )
+            existing_q = self._lookup(key)
             target_units = (
                 existing_q.value.units
                 if isinstance(existing_q.value, Quantity)
@@ -115,5 +134,5 @@ class VariableCollection(collections.UserDict):
 
     @property
     def size(self):
-        """The number of variable in the collection."""
+        """The number of variables in the collection, excluding questions."""
         return len(self)
