@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loading a deck whose files share a logical unit, as written by trnsystor 1.5.0 and earlier, takes the units from the `ASSIGN` lines of the components involved and logs a warning. Units shared by files whose parameter is not the default of the proforma are only reported. Other decks are not modified (#26).
 - A proforma whose logical unit defaults to `-1` or `0` creates a component without an `ASSIGN` line. Set the parameter to a logical unit to enable the file (#26).
 - `TrnsysModel.update_meta` keeps the connections of a component and the number of its repeated variables (#26).
+- Loading a deck into a `DeckContext` that already holds models logs a warning when a logical unit of the deck is used by one of them (#26).
+- The `repr` of parameters, inputs, outputs and derivatives no longer fails when a value is a `Constant` or an `Equation` (#26).
 - `ASSIGN` lines with an unquoted path are no longer ignored when parsing a deck (#26).
 - When a deck has several `UNIT` blocks with the same number, the last one no longer gets the input values of the others (#26).
 

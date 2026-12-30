@@ -89,6 +89,14 @@ class VariableCollection(collections.UserDict):
         ):
             var.model._invalidate_cache()
 
+    @staticmethod
+    def _format_value(var):
+        """Return the value of `var` for display, or its name if it is a symbol."""
+        value = var if isinstance(var, Equation) else var.value
+        if isinstance(value, Equation | Constant):
+            return value.name
+        return f"{value:~P}" if isinstance(value, Quantity) else f"{value}"
+
     def __str__(self) -> str:
         """Return Deck representation."""
         return self._to_deck()

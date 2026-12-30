@@ -493,7 +493,7 @@ class TrnsysModel(Component):
             file._reserved_unit()
             for model in self._ctx.graph
             if isinstance(model, TrnsysModel) and model is not self
-            for file in model.external_files.values()
+            for file in model.external_files.data.values()
         )
         bound = {file._binding[1] for file in others if file._binding}
         for file in files:
@@ -690,18 +690,18 @@ class TrnsysModel(Component):
             SpecialCard.from_tag(tag) for tag in tag if isinstance(tag, Tag)
         ]
         previous = self._meta, self._cache
-        self._meta = copy.copy(new_meta)
-        self._meta.variables = {id(var): var for var in type_vars}
-        self._meta.cycles = type_cycles
-        self._meta.special_cards = {id(var): var for var in special_cards}
-        self._cache = {}
-        self._keep_cycle_sizes(previous[0].variables or {})
-
-        # Connection keys hold the actual variable objects. Refresh both ends
-        # by name, including self-links, without replacing the link styles.
         graph = self._ctx.graph
         changes = []
         try:
+            self._meta = copy.copy(new_meta)
+            self._meta.variables = {id(var): var for var in type_vars}
+            self._meta.cycles = type_cycles
+            self._meta.special_cards = {id(var): var for var in special_cards}
+            self._cache = {}
+            self._keep_cycle_sizes(previous[0].variables or {})
+
+            # Connection keys hold the actual variable objects. Refresh both ends
+            # by name, including self-links, without replacing the link styles.
             for src, dst, key, data in graph.edges(keys=True, data=True):
                 if src is not self and dst is not self:
                     continue

@@ -14,6 +14,9 @@ from trnsystor.statement import Constant, Equation
 from trnsystor.typevariable import TypeVariable
 from trnsystor.utils import _parse_value, standardize_name
 
+_FIRST_UNIT = 30  # as the file counter of DeckContext
+_SYMBOLS = (Constant, Equation)
+
 
 class ExternalFile:
     """ExternalFile class.
@@ -79,7 +82,7 @@ class ExternalFile:
         """
         self._binding = (model, None)
         key = standardize_name(self.parameter)
-        lower, upper = 30, math.inf
+        lower, upper = 1, math.inf
         if key in bound:
             logging.getLogger(__name__).warning(
                 "Multiple external files refer to %s. Giving %s a separate unit.",
@@ -95,15 +98,17 @@ class ExternalFile:
             if from_proforma and self._is_disabled:
                 return
             param = model.parameters[key]
-            if float(param.max) >= 1:  # else, no valid unit is within the bounds
-                lower = math.ceil(max(1, float(param.min)))
-                upper = float(param.max)
+            lower = math.ceil(max(1, float(param.min)))
+            upper = float(param.max)
 
-        unit = lower
-        for first in (max(lower, self._logical_unit), lower):
-            unit = next(n for n in itertools.count(first) if n not in used)
-            if unit <= upper:
-                break
+        unit = self._logical_unit
+        if unit in used or not lower <= unit <= upper:
+            # Fortran runtimes use low units, such as 5 and 6 for the console
+            lower = max(_FIRST_UNIT, lower)
+            for first in (max(lower, unit), lower):
+                unit = next(n for n in itertools.count(first) if n not in used)
+                if unit <= upper:
+                    break
         # When every unit within the bounds is used, this is the next one above.
         self._store_unit(unit)
         used.add(unit)
@@ -130,19 +135,19 @@ class ExternalFile:
 
     @property
     def _is_symbolic(self):
-        return isinstance(self._unit_value, Constant | Equation)
+        return isinstance(self._unit_value, _SYMBOLS)
 
     @property
     def _unit_value(self):
         model, key = self._binding or (None, None)
         if model is None or key is None:
             return self._logical_unit
-        param = model.parameters[key]
+        param = model.parameters.data[key]
         return param if isinstance(param, Equation) else param.value
 
     def _resolved_unit(self):
         value = self._unit_value
-        if not isinstance(value, Constant | Equation):
+        if not isinstance(value, _SYMBOLS):
             return self._to_unit(value)
         unit = self._to_unit(value.equals_to)
         name, deck_unit = self._deck_unit or (None, None)

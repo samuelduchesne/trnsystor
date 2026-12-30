@@ -17,7 +17,7 @@ class ParameterCollection(VariableCollection):
         """Return repr(self)."""
         num_inputs = f"{self.size} Parameters:\n"
         inputs = "\n".join(
-            [f'"{key}": {value.value:~P}' for key, value in self.data.items()]
+            [f'"{key}": {self._format_value(v)}' for key, v in self.data.items()]
         )
         return num_inputs + inputs
 

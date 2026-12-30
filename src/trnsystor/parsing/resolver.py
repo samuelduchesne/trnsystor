@@ -273,6 +273,26 @@ def _load_logical_units(
     for model, file in not_in_deck:
         model._bind_external_files([file])
 
+    # Models that were already in the context, which can end up in the same deck
+    deck_models = {id(component) for component in dck.models}
+    others = {
+        file._reserved_unit(): model
+        for model in ctx.graph
+        if isinstance(model, TrnsysModel) and id(model) not in deck_models
+        for file in model.external_files.values()
+    }
+    for ub, files in blocks:
+        for unit in (file._reserved_unit() for file in files.values()):
+            if unit > 0 and unit in others:
+                log.warning(
+                    "[%d]Type%d of the loaded deck uses the logical unit %d of "
+                    "another model of the context: %s",
+                    ub.unit.unit_number,
+                    ub.unit.type_number,
+                    unit,
+                    others[unit],
+                )
+
 
 def _set_unknown_units(ub: ParsedUnitBlock, files: ExternalFileCollection) -> None:
     """Take the units of symbols that can't be evaluated from the ASSIGN lines."""

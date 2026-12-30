@@ -531,3 +531,68 @@ def test_update_meta_keeps_connections_of_repeated_variables(ctx, name, size, ou
         model.update_meta(MetaData.from_xml(INPUT_FILES / "Type15-3.xml"))
     assert (len(model.outputs), model.type_number) == (n_outputs, cls)
     assert fan.inputs[0].predecessor is model.outputs[output]
+
+
+def test_failed_update_meta_leaves_the_model_unchanged(ctx, monkeypatch):
+    weather, fan = load("Type15-3", ctx), load("Type146", ctx)
+    weather.connect_to(fan, mapping={0: 0})
+    weather.parameters["Number_of_surfaces"] = 2
+    meta, parameters, before = weather._meta, weather.parameters, to_text(weather)
+
+    def fail(*args):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(TrnsysModel, "_keep_cycle_sizes", fail)
+    with pytest.raises(RuntimeError, match="broken"):
+        weather.update_meta(MetaData.from_xml(INPUT_FILES / "Type15-3.xml"))
+
+    assert weather._meta is meta
+    assert weather.parameters is parameters
+    assert to_text(weather) == before
+    assert fan.inputs[0].predecessor is weather.outputs[0]
+
+
+@pytest.mark.parametrize("keyword", ["CONSTANTS", "EQUATIONS"])
+def test_repr_of_a_named_unit(keyword):
+    deck = loads(f"{keyword} 1\nlu = 45\n", block(1, "lu", assign=[45]))
+    model = deck.models.iloc[1]
+    assert '"Logical_unit": lu\n' in repr(model.parameters)
+    model.parameters[MODE.replace(" ", "_")] = Equation("mode", 5)
+    assert '"Tilted_Surface_Radiation_Mode": mode\n' in repr(model.parameters)
+
+
+@pytest.mark.parametrize("symbol", [Equation, Constant])
+@pytest.mark.parametrize(
+    "name", ["inputs", "outputs", "initial_input_values", "derivatives"]
+)
+def test_repr_of_a_symbol_in_other_collections(ctx, name, symbol):
+    model = load("Type4a" if name == "derivatives" else "Type146", ctx)
+    variables = getattr(model, name)
+    variables[0].value = symbol("sym", 5)
+    assert ": sym\n" in repr(variables)
+
+
+def test_loading_in_a_context_warns_about_units_of_other_models(ctx, caplog):
+    """The parameters of the deck are trusted, so nothing is renumbered."""
+    existing = load("Type15-3", ctx)
+    text = "\n".join([block(7, 30, assign=[30]), block(8, 41, assign=[41]), "END\n"])
+    first = Deck.loads(text, proforma_root=INPUT_FILES, ctx=ctx)
+    assert units_of(first) == [[30], [41]]
+    assert assigned(existing) == [30]
+    assert caplog.text.count("logical unit 30") == 1
+    assert "[7]Type15" in caplog.text
+    assert repr(existing) in caplog.text
+    assert "logical unit 41" not in caplog.text
+
+    second = Deck.loads(text, proforma_root=INPUT_FILES, ctx=ctx)
+    assert units_of(second) == [[30], [41]]
+    assert "logical unit 41" in caplog.text
+
+
+def test_units_reserved_by_fortran_are_not_allocated(tmp_path, ctx):
+    path = proforma_with_range(tmp_path, 1, 31, 30)
+    models = [TrnsysModel.from_xml(path, ctx=ctx) for _ in range(5)]
+    assert [assigned(m) for m in models] == [[30 + i] for i in range(5)]
+    models[0].external_files[0] = user_file(12)  # unless the user asks for it
+    models[1].external_files[0] = user_file(12)
+    assert [assigned(m) for m in models[:2]] == [[12], [30]]

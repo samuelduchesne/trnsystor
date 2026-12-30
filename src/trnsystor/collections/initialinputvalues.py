@@ -23,15 +23,9 @@ class InitialInputValuesCollection(VariableCollection):
     def __repr__(self):
         """Return repr(self)."""
         num_inputs = f"{self.size} Initial Input Values:\n"
-        try:
-            inputs = "\n".join(
-                [f'"{key}": {value.value:~P}' for key, value in self.data.items()]
-            )
-        except ValueError:
-            # ~P formatting (above) can fail on strings
-            inputs = "\n".join(
-                [f'"{key}": {value.value}' for key, value in self.data.items()]
-            )
+        inputs = "\n".join(
+            [f'"{key}": {self._format_value(v)}' for key, v in self.data.items()]
+        )
         return num_inputs + inputs
 
     def __iter__(self):
