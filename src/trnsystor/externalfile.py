@@ -61,10 +61,12 @@ class ExternalFile:
         self._logical_unit = next(file_counter)
         # (model, key of the parameter or None) once the file belongs to a model
         self._binding = None
+        # (symbol, unit) of a loaded deck, for a symbol that can't be evaluated
+        self._deck_unit = None
 
         self.value = self.default
 
-    def _bind_parameter(self, model, used, bound):
+    def _bind_parameter(self, model, used, bound, from_proforma=False):
         """Allocate an available unit, within the parameter bounds if possible.
 
         Args:
@@ -72,6 +74,8 @@ class ExternalFile:
             used (set of int): Units that can't be allocated. Updated in place.
             bound (set of str): Keys of the parameters that already designate
                 another file. Updated in place.
+            from_proforma (bool): The parameter has its default value. If it is
+                not a valid unit, the file is optional and stays disabled.
         """
         self._binding = (model, None)
         key = standardize_name(self.parameter)
@@ -88,6 +92,8 @@ class ExternalFile:
             if self._is_symbolic:
                 used.add(self._resolved_unit())
                 return  # Preserve an explicit symbolic assignment on copy.
+            if from_proforma and self._is_disabled:
+                return
             param = model.parameters[key]
             if float(param.max) >= 1:  # else, no valid unit is within the bounds
                 lower = math.ceil(max(1, float(param.min)))
@@ -136,8 +142,14 @@ class ExternalFile:
 
     def _resolved_unit(self):
         value = self._unit_value
-        if isinstance(value, Constant | Equation):
-            value = value.equals_to
+        if not isinstance(value, Constant | Equation):
+            return self._to_unit(value)
+        unit = self._to_unit(value.equals_to)
+        name, deck_unit = self._deck_unit or (None, None)
+        return deck_unit if unit is None and name == value.name else unit
+
+    @staticmethod
+    def _to_unit(value):
         if value is None or isinstance(value, TypeVariable):
             return None  # A variable changes during the simulation.
         try:

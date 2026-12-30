@@ -65,9 +65,10 @@ class _State(Enum):
 # Regex for UNIT line payload: "2 TYPE 50 PV/T" or "2 50 PV/T"
 _UNIT_RE = re.compile(r"(\d+)\s+(?:type\s+)?(\d+)\s*(.*)", re.IGNORECASE)
 
-# Regex for ASSIGN payload: '"path" logical_unit' or 'path logical_unit'. The
-# logical unit is the last integer since paths can contain spaces and numbers.
-_ASSIGN_RE = re.compile(r"(.+)\s(\d+)(?!\S)")
+# Regexes for ASSIGN payload: '"path" logical_unit' or 'path logical_unit'. In the
+# latter, the unit is the last integer since paths can contain spaces and numbers.
+_ASSIGN_RE = re.compile(r'"([^"]+)"\s+(\d+)')
+_ASSIGN_UNQUOTED_RE = re.compile(r"(.+)\s(\d+)(?!\S)")
 
 
 def parse(text: str) -> ParsedDeck:
@@ -254,6 +255,8 @@ class _Parser:
         else:
             # Any other token at top level finalizes pending eq studio
             self._finalize_eq_studio()
+            if token.kind == TokenKind.ASSIGN:
+                self._collect_assign(token, self._deck.external_files)
 
     # -----------------------------------------------------------------
     # State: IN_UNIT
@@ -287,13 +290,8 @@ class _Parser:
             self._collecting_derivatives = True
 
         elif token.kind == TokenKind.ASSIGN:
-            m = _ASSIGN_RE.match(token.payload)
-            if m and self._current_unit:
-                self._current_unit.external_files.append(
-                    ParsedExternalFile(
-                        m.group(1).strip().strip('"'), int(m.group(2)), loc
-                    )
-                )
+            if self._current_unit:
+                self._collect_assign(token, self._current_unit.external_files)
 
         elif token.kind == TokenKind.LABELS:
             count_str = token.payload.strip()
@@ -583,6 +581,13 @@ class _Parser:
             )
             self._current_studio = []
             self._state = _State.IN_UNIT
+
+    def _collect_assign(self, token: Token, files: list[ParsedExternalFile]) -> None:
+        """Parse an ASSIGN statement and append it to `files`."""
+        m = _ASSIGN_RE.match(token.payload) or _ASSIGN_UNQUOTED_RE.match(token.payload)
+        if m:
+            path = m.group(1).strip().strip('"')
+            files.append(ParsedExternalFile(path, int(m.group(2)), self._loc(token)))
 
     def _collect_studio_markup(self, token: Token, loc: SourceLocation) -> None:
         """Collect a studio markup token into the current studio list."""

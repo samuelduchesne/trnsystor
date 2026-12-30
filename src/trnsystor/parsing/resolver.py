@@ -52,7 +52,7 @@ from trnsystor.statement import (
     Width,
 )
 from trnsystor.trnsysmodel import TrnsysModel
-from trnsystor.utils import find_closest, get_rgb_from_int
+from trnsystor.utils import find_closest, get_rgb_from_int, resolve_type
 
 if TYPE_CHECKING:
     from trnsystor.collections.externalfile import ExternalFileCollection
@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from trnsystor.parsing.tokens import (
         ParsedDeck,
         ParsedEquationsBlock,
+        ParsedExternalFile,
         ParsedLink,
         ParsedStudioMarkup,
         ParsedUnitBlock,
@@ -212,11 +213,12 @@ def _build_components(
     for uc_block in parsed.user_constants_blocks:
         _build_user_constants_block(uc_block, dck, ctx)
 
-    _load_logical_units(blocks, dck, ctx)
+    _load_logical_units(blocks, parsed.external_files, dck, ctx)
 
 
 def _load_logical_units(
     blocks: list[tuple[ParsedUnitBlock, ExternalFileCollection]],
+    other_files: list[ParsedExternalFile],
     dck: Deck,
     ctx: DeckContext,
 ) -> None:
@@ -241,7 +243,8 @@ def _load_logical_units(
             values = ub.parameters.values if ub.parameters else ()
             value = dict(zip(model.parameters, values, strict=False)).get(key)
             if value is None:
-                not_in_deck.append((model, file))
+                if not file._is_disabled:
+                    not_in_deck.append((model, file))
                 continue
             loaded.append(file)
             try:
@@ -255,15 +258,43 @@ def _load_logical_units(
 
     _repair_shared_units(blocks, loaded)
 
+    for ub, files in blocks:
+        _set_unknown_units(ub, files)
+
     # Models added later must not get a unit of the deck, including those of the
     # ASSIGN lines that belong to no known file.
-    units = [a.logical_unit for ub, _ in blocks for a in ub.external_files]
-    units += [file._resolved_unit() or 0 for file in loaded]
-    if units:
-        first = max(next(ctx.file_counter), max(units) + 1)
+    known = {file._resolved_unit() or 0 for file in loaded}
+    units = {a.logical_unit for ub, _ in blocks for a in ub.external_files}
+    units.update(a.logical_unit for a in other_files)
+    ctx.reserved_units |= units - known
+    if units | known:
+        first = max(next(ctx.file_counter), max(units | known) + 1)
         ctx.file_counter = itertools.count(first)
     for model, file in not_in_deck:
         model._bind_external_files([file])
+
+
+def _set_unknown_units(ub: ParsedUnitBlock, files: ExternalFileCollection) -> None:
+    """Take the units of symbols that can't be evaluated from the ASSIGN lines."""
+    units = [file._resolved_unit() for file in files.values()]
+    unknown = [f for f, u in zip(files.values(), units, strict=True) if u is None]
+    assigned = [a.logical_unit for a in ub.external_files]
+    for unit in units:
+        if unit in assigned:
+            assigned.remove(unit)
+    for file in unknown:
+        if not file._is_symbolic:
+            continue
+        name = file._unit_value.name
+        if not assigned:
+            log.warning(
+                "Unit %d: the logical unit '%s' can't be evaluated and has no "
+                "ASSIGN line. None will be written.",
+                ub.unit.unit_number,
+                name,
+            )
+        # 0 is not a logical unit: no ASSIGN line is written
+        file._deck_unit = (name, assigned.pop(0) if assigned else 0)
 
 
 def _repair_shared_units(
@@ -274,7 +305,21 @@ def _repair_shared_units(
 
     Such a deck is invalid. This is what trnsystor<=1.5.0 wrote: the default of
     the proforma in every parameter, and the actual units on the ASSIGN lines.
+    Hence, only the parameters that have their default value are changed, or those
+    whose unit was just given to another file by this function.
     """
+    given: set[int] = set()
+
+    def is_repairable(file: ExternalFile) -> bool:
+        assert file._binding is not None
+        model, key = file._binding
+        if key is None:
+            return True
+        if file._is_symbolic:
+            return False
+        unit = file._resolved_unit()
+        return unit in given or unit == resolve_type(model.parameters[key].default)
+
     while True:
         counts = Counter(file._resolved_unit() for file in loaded)
         shared = {u for u, n in counts.items() if u is not None and u > 0 and n > 1}
@@ -295,7 +340,7 @@ def _repair_shared_units(
                     assigned.remove(units[id(file)])
                 else:
                     mismatched.append(file)
-            if not any(file._is_symbolic for file in mismatched):
+            if all(is_repairable(file) for file in mismatched):
                 changes += [
                     (ub.unit.unit_number, *change)
                     for change in zip(mismatched, assigned, strict=True)
@@ -316,6 +361,7 @@ def _repair_shared_units(
                 unit,
             )
             file._store_unit(unit)
+            given.add(unit)
 
 
 def _build_unit(

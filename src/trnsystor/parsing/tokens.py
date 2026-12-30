@@ -218,3 +218,5 @@ class ParsedDeck:
     user_constants_blocks: list[ParsedUserConstantsBlock] = field(default_factory=list)
     units: list[ParsedUnitBlock] = field(default_factory=list)
     links: list[ParsedLink] = field(default_factory=list)
+    # ASSIGN statements outside of UNIT blocks
+    external_files: list[ParsedExternalFile] = field(default_factory=list)

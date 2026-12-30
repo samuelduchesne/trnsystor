@@ -69,6 +69,21 @@ def two_file_proforma(tmp_path, parameter):
     return edited_proforma(tmp_path, "Type15-3", ("</externalFiles>", second))
 
 
+def proforma_with_range(tmp_path, low, high, default):
+    """Write a Type15-3 with another range and default for its logical unit."""
+    old = "<min>10</min>\n            <max>+Inf</max>"
+    new = f"<min>{low}</min><max>{high}</max>"
+    xml = (INPUT_FILES / "Type15-3.xml").read_text()
+    head, tail = xml.split("<name>Logical unit</name>")
+    assert old in tail
+    tail = tail.replace(old, new, 1).replace(
+        "<default>30</default>", f"<default>{default}</default>", 1
+    )
+    path = tmp_path / "Type15-3.xml"
+    path.write_text(f"{head}<name>Logical unit</name>{tail}")
+    return path
+
+
 # -- Files supplied by the user ------------------------------------------------
 
 
@@ -139,25 +154,34 @@ def test_allocation_beyond_an_exhausted_range(tmp_path, ctx):
     ]
 
 
-@pytest.mark.parametrize(
-    ("low", "high", "default"), [(-5, 0, -1), (30, 30, 30), (12, 12, 12)]
-)
+@pytest.mark.parametrize(("low", "high", "default"), [(30, 30, 30), (12, 12, 12)])
 def test_narrow_range(tmp_path, ctx, low, high, default):
-    old = "<min>10</min>\n            <max>+Inf</max>"
-    new = f"<min>{low}</min><max>{high}</max>"
-    xml = (INPUT_FILES / "Type15-3.xml").read_text()
-    head, tail = xml.split("<name>Logical unit</name>")
-    assert old in tail
-    tail = tail.replace(old, new, 1).replace(
-        "<default>30</default>", f"<default>{default}</default>", 1
-    )
-    path = tmp_path / "Type15-3.xml"
-    path.write_text(f"{head}<name>Logical unit</name>{tail}")
-
+    path = proforma_with_range(tmp_path, low, high, default)
     models = [TrnsysModel.from_xml(path, ctx=ctx) for _ in range(2)]
     units = [assigned(m)[0] for m in models]
     assert units[0] != units[1]
     assert [written(m) for m in models] == [str(u) for u in units]
+
+
+@pytest.mark.parametrize("default", [-1, 0])
+def test_optional_file_is_disabled_by_default(tmp_path, ctx, default):
+    path = proforma_with_range(tmp_path, -1, 999, default)
+    model = TrnsysModel.from_xml(path, ctx=ctx)
+    updated = load("Type15-3", ctx)
+    updated.update_meta(MetaData.from_xml(path))
+    text = str(Deck("test", models=[model], ctx=ctx))
+    (loaded,) = Deck.loads(text, proforma_root=tmp_path).models
+    without = re.sub(r"^PARAMETERS 9\n(.+\n){9}", "", text, flags=re.M)
+    (unset,) = Deck.loads(without, proforma_root=tmp_path).models
+    for each in (model, model.copy(), updated, loaded, unset):
+        assert (written(each), assigned(each)) == (str(default), [])
+
+    # Giving a unit or a file enables it
+    model.parameters[LOGICAL_UNIT] = 40
+    assert (written(model), assigned(model)) == ("40", [40])
+    assert assigned(model.copy()) not in ([], [40])
+    updated.external_files[0] = user_file(47)
+    assert (written(updated), assigned(updated)) == ("47", [47])
 
 
 # -- Parameters set to an equation ---------------------------------------------
@@ -278,22 +302,23 @@ def test_valid_deck_is_not_modified(blocks, caplog):
 @pytest.mark.parametrize(
     ("units", "assign", "expected"),
     [
-        ((41, 40), (40, 41), [41, 40]),  # valid, in another order
-        ((40, 41), (41, 42), [42, 41]),  # one of them has its statement
-        ((40, 5), (41, 42), [41, 42]),
-        ((40, -1), (41,), [41]),  # a disabled file has no statement
-        ((40, -1), (41, 42), [40]),  # ambiguous
+        ((41, 30), (30, 41), [41, 30]),  # valid, in another order
+        ((30, 41), (41, 42), [42, 41]),  # one of them has its statement
+        ((30, 5), (41, 42), [41, 42]),
+        ((30, 6), (41, 42), [30, 6]),  # the second one is not a default
+        ((30, -1), (41,), [41]),  # a disabled file has no statement
+        ((30, -1), (41, 42), [30]),  # ambiguous
     ],
 )
 def test_two_files_in_a_unit(tmp_path, units, assign, expected):
-    """Unit 2 shares the logical unit 40."""
+    """Unit 2 shares the logical unit 30."""
     two_file_proforma(tmp_path, MODE)
     deck = loads(
         block(1, *units, assign=assign),
-        block(2, 40, 50, assign=[40, 50]),
+        block(2, 30, 50, assign=[30, 50]),
         root=tmp_path,
     )
-    assert units_of(deck) == [expected, [40, 50]]
+    assert units_of(deck) == [expected, [30, 50]]
 
 
 def test_file_without_parameter_avoids_the_units_of_the_deck(tmp_path):
@@ -337,11 +362,54 @@ def test_named_unit_is_kept(keyword):
         deck = Deck.loads(str(deck), proforma_root=INPUT_FILES)
 
 
-def test_unknown_name_is_kept_but_has_no_unit():
-    (model,) = loads(block(1, "foo", assign=[45])).models
-    assert model.parameters[LOGICAL_UNIT].value.name == "foo"
+@pytest.mark.parametrize("name", ["lu", "foo"])
+def test_loaded_name_that_cannot_be_evaluated(name):
+    """The deck stays writable, with the unit of its own ASSIGN line."""
+    constants = "CONSTANTS 2\nbase = 30\nlu = base + 1\n"
+    deck = loads(constants, block(1, name, assign=[31]), block(2, 40, assign=[40]))
+    for _ in range(2):
+        model = deck.models.iloc[1]
+        for each in (model, model.copy()):
+            assert (written(each), assigned(each)) == (name, [31])
+        assert assigned(load("Type15-3", deck._ctx)) not in ([31], [40])
+        deck = Deck.loads(str(deck), proforma_root=INPUT_FILES)
+
+    # The unit follows the symbol once it has a value
+    model.parameters[LOGICAL_UNIT].value.equals_to = 60
+    assert assigned(model) == [60]
+
+    # The unit of the deck is not that of another equation
+    model.parameters[LOGICAL_UNIT].value = Equation("other", "foo + 1")
     with pytest.raises(ValueError, match="Cannot resolve logical unit"):
         to_text(model)
+
+
+def test_loaded_name_without_any_known_unit(caplog):
+    """There is no statement in the unit, hence none is written."""
+    (model,) = loads(block(1, "foo")).models
+    assert (written(model), assigned(model)) == ("foo", [])
+    assert "'foo'" in caplog.text
+
+
+def test_loaded_name_with_two_files(tmp_path):
+    two_file_proforma(tmp_path, MODE)
+    (model,) = loads(block(1, "foo", 40, assign=[40, 41]), root=tmp_path).models
+    assert assigned(model) == [41, 40]
+
+
+def test_unit_shared_on_purpose_is_kept(caplog):
+    """Version 1.5.0 only wrote defaults (30): this deck is from someone else."""
+    deck = loads(block(1, 35, assign=[35]), block(2, 35, assign=[50]))
+    assert units_of(deck) == [[35], [35]]
+    assert "share the logical unit(s) 35" in caplog.text
+
+
+def test_added_models_avoid_statements_of_no_known_file():
+    """Also within the bounds of Type9c, once the counter is above them."""
+    deck = loads('ASSIGN "y" 31\n', block(1, 1000), TYPE999 + 'ASSIGN "x" 30\n')
+    deck._ctx.file_counter = iter([1001, 1002])
+    assert assigned(load("Type9c", deck._ctx)) == [32]
+    assert pickle.dumps(deck._ctx.reserved_units)
 
 
 def test_added_models_avoid_the_units_of_the_deck():
@@ -382,6 +450,7 @@ def test_decks_of_the_repository_keep_their_units(name):
     [
         ('"my file 1.tm2" 30', "my file 1.tm2", 30),
         ('""Please select" 30', "Please select", 30),
+        ('"a.txt" 30 40', "a.txt", 30),
         ("w.tm2 30 ! comment 5", "w.tm2", 30),
         ("weather 2020.tm2 30", "weather 2020.tm2", 30),
         ("weather 2020 30", "weather 2020", 30),
@@ -437,3 +506,28 @@ def test_models_created_after_update_meta(ctx):
     assert written(model) == str(assigned(model)[0])
     other = load("Type15-3", ctx)
     assert assigned(other) != assigned(model)
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "output"),
+    [
+        ("Type647", "Number_of_Outlet_Ports", "Outlet_Flowrate_4"),
+        ("TYPE24", None, "Result_of_integration_4"),
+    ],
+)
+def test_update_meta_keeps_connections_of_repeated_variables(ctx, name, size, output):
+    model, fan = load(name, ctx), load("Type146", ctx)
+    if size:
+        model.parameters[size] = 5
+    else:
+        model.outputs["How_many_inputs_should_be_integrated_"] = 5
+    model.outputs[output].connect_to(fan.inputs[0])
+
+    model.update_meta(MetaData.from_xml(INPUT_FILES / f"{name}.xml"))
+    assert fan.inputs[0].predecessor is model.outputs[output]
+
+    n_outputs, cls = len(model.outputs), model.type_number
+    with pytest.raises(ValueError, match="missing a connected variable"):
+        model.update_meta(MetaData.from_xml(INPUT_FILES / "Type15-3.xml"))
+    assert (len(model.outputs), model.type_number) == (n_outputs, cls)
+    assert fan.inputs[0].predecessor is model.outputs[output]
