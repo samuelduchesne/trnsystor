@@ -558,3 +558,97 @@ class TestRoundTrip:
         types1 = sorted(type(m).__name__ for m in dck1.models)
         types2 = sorted(type(m).__name__ for m in dck2.models)
         assert types1 == types2
+
+
+class TestKeywordNamedEntries:
+    """Entries of a block that start with a keyword are not control cards (#198)."""
+
+    def test_assignments_named_like_keywords(self):
+        deck = parse(
+            "VERSION 18\nCONSTANTS 3\nSTART = 0\nEND = 8760\nSTEP = 1\n"
+            "EQUATIONS 2\nWIDTH = 10\nAREA = WIDTH * 2\nEND\n"
+        )
+
+        (constants,) = deck.constants_blocks
+        (equations,) = deck.equation_blocks
+        assert [(c.name, c.expression) for c in constants.constants] == [
+            ("START", "0"),
+            ("END", "8760"),
+            ("STEP", "1"),
+        ]
+        assert [(e.name, e.expression) for e in equations.equations] == [
+            ("WIDTH", "10"),
+            ("AREA", "WIDTH * 2"),
+        ]
+        assert deck.statements == []
+
+    @pytest.mark.parametrize("line", ["End = 1", "LIST =2", "map\t= 3 ! comment"])
+    def test_assignment_is_a_data_line(self, line):
+        (token,) = tokenize(line)
+        assert token.kind is TokenKind.DATA_LINE
+
+    @pytest.mark.parametrize("line", ["END", "WIDTH 120", "UNIT 3 TYPE 2 Name"])
+    def test_control_cards_are_still_keywords(self, line):
+        (token,) = tokenize(line)
+        assert token.kind is not TokenKind.DATA_LINE
+
+    def test_labels_starting_with_a_keyword(self):
+        deck = parse(
+            "UNIT 1 TYPE 65 Plotter\nLABELS 5\nTemperatures\nEnd time\n"
+            "Unit 2 flow\nMap of zones\nVersion\nEND\n"
+        )
+
+        assert deck.units[0].labels.values == (
+            "Temperatures",
+            "End time",
+            "Unit 2 flow",
+            "Map of zones",
+            "Version",
+        )
+        assert len(deck.units) == 1
+
+    def test_label_keeps_its_case_and_loses_its_comment(self):
+        deck = parse("UNIT 1 TYPE 65 Plotter\nLABELS 1\n  End Time ! of the run\nEND\n")
+
+        assert deck.units[0].labels.values == ("End Time",)
+
+    @pytest.mark.parametrize(
+        "card", ["UNIT 2 TYPE 3 Pump", "END", "EQUATIONS 1\nx = 1", "PARAMETERS 1\n5"]
+    )
+    def test_too_few_labels_do_not_swallow_the_next_card(self, card):
+        deck = parse(f"UNIT 1 TYPE 65 Plotter\nLABELS 3\nTemperatures\n{card}\nEND\n")
+
+        assert deck.units[0].labels.values == ("Temperatures",)
+        if card.startswith("UNIT"):
+            assert [u.unit.unit_number for u in deck.units] == [1, 2]
+        if card.startswith("EQUATIONS"):
+            assert len(deck.equation_blocks) == 1
+        if card.startswith("PARAMETERS"):
+            assert deck.units[0].parameters.values == ("5",)
+
+    def test_parameters_named_like_keywords(self):
+        deck = parse(
+            "CONSTANTS 2\nWIDTH = 3\nLIMITS = 4\n"
+            "UNIT 1 TYPE 2 Pump\nPARAMETERS 3\nWIDTH\nLIMITS\n7\n"
+            "INPUTS 2\nVERSION\n0,0\n1 2\nEND\n"
+        )
+
+        (unit,) = deck.units
+        assert unit.parameters.values == ("WIDTH", "LIMITS", "7")
+        assert [c.raw for c in unit.inputs.connections] == ["VERSION", "0,0"]
+        assert unit.inputs.initial_values == ("1", "2")
+        assert deck.statements == []
+
+    @pytest.mark.parametrize("name", ["END", "LIST", "NOLIST", "MAP"])
+    def test_bare_card_names_still_end_a_block(self, name):
+        """A card that takes no argument can't be told from a name: it stays a card."""
+        deck = parse(f"UNIT 1 TYPE 2 Pump\nPARAMETERS 2\n1\n{name}\n")
+
+        assert deck.units[0].parameters.values == ("1",)
+
+    def test_card_after_too_few_parameters(self):
+        deck = parse("UNIT 1 TYPE 2 Pump\nPARAMETERS 3\n1 2\nINPUTS 1\n0,0\n5\nEND\n")
+
+        (unit,) = deck.units
+        assert unit.parameters.values == ("1", "2")
+        assert len(unit.inputs.connections) == 1

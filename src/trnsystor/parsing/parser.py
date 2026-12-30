@@ -13,7 +13,13 @@ import logging
 import re
 from enum import Enum, auto
 
-from trnsystor.parsing.lexer import Token, TokenKind, tokenize
+from trnsystor.parsing.lexer import (
+    _KEYWORD_MAP,
+    Token,
+    TokenKind,
+    _strip_comment,
+    tokenize,
+)
 from trnsystor.parsing.tokens import (
     ParsedConstant,
     ParsedConstantsBlock,
@@ -49,6 +55,58 @@ class DeckParseError(Exception):
         self.line = line
         prefix = f"Line {line}: " if line else ""
         super().__init__(f"{prefix}{message}")
+
+
+_KEYWORD_KINDS = frozenset(_KEYWORD_MAP.values())
+# Keyword cards that stand alone on their line
+_BARE_CARDS = frozenset(
+    {TokenKind.END, TokenKind.LIST, TokenKind.NOLIST, TokenKind.MAP}
+)
+# Keyword cards that open a block: a count follows, or nothing at all
+_BLOCK_CARDS = frozenset(
+    {
+        TokenKind.CONSTANTS,
+        TokenKind.EQUATIONS,
+        TokenKind.PARAMETERS,
+        TokenKind.INPUTS,
+        TokenKind.LABELS,
+        TokenKind.DERIVATIVES,
+        TokenKind.NOCHECK,
+    }
+)
+# Minimum number of arguments of the cards that take several
+_MIN_ARGS = {TokenKind.SIMULATION: 3, TokenKind.TOLERANCES: 2, TokenKind.LIMITS: 2}
+_UNIT_CARD_RE = re.compile(r"\d+\s+type\s+\d+", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?$")
+
+
+def _is_card(token: Token) -> bool:
+    """Return whether a keyword token has the shape of its control card.
+
+    A block that still expects entries uses it to tell an entry that starts
+    with a keyword (the label ``End time``, a constant named ``WIDTH`` given as
+    a parameter) from the card that ends the block.
+    """
+    args = token.payload.split()
+    if token.kind in _BARE_CARDS:
+        return not args
+    if token.kind == TokenKind.UNIT:
+        return _UNIT_CARD_RE.match(token.payload) is not None
+    if token.kind == TokenKind.ASSIGN:
+        return True
+    if token.kind in _MIN_ARGS:
+        return len(args) >= _MIN_ARGS[token.kind]
+    if not args:
+        return token.kind in _BLOCK_CARDS
+    return _NUMBER_RE.match(args[0]) is not None
+
+
+def _as_entry(token: Token) -> Token:
+    """Return `token` as a data line if it is a keyword token that is no card."""
+    if token.kind not in _KEYWORD_KINDS or _is_card(token):
+        return token
+    content = _strip_comment(token.raw.strip())
+    return Token(TokenKind.DATA_LINE, content, token.line_number, token.raw)
 
 
 class _State(Enum):
@@ -384,6 +442,7 @@ class _Parser:
     # -----------------------------------------------------------------
 
     def _handle_in_parameters(self, token: Token) -> None:
+        token = _as_entry(token)
         if token.kind == TokenKind.DATA_LINE:
             for val in token.payload.split():
                 self._collected.append(val)
@@ -418,6 +477,8 @@ class _Parser:
     # -----------------------------------------------------------------
 
     def _handle_in_inputs(self, token: Token) -> None:
+        if self._input_count:
+            token = _as_entry(token)
         if token.kind == TokenKind.DATA_LINE:
             loc = self._loc(token)
             values = token.payload.split()
@@ -471,6 +532,7 @@ class _Parser:
     # -----------------------------------------------------------------
 
     def _handle_in_labels(self, token: Token) -> None:
+        token = _as_entry(token)
         if token.kind == TokenKind.DATA_LINE:
             self._label_values.append(token.payload)
             if len(self._label_values) >= self._label_count:
