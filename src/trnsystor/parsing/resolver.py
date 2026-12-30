@@ -49,10 +49,9 @@ from trnsystor.statement import (
     Width,
 )
 from trnsystor.trnsysmodel import TrnsysModel
-from trnsystor.utils import find_closest, get_rgb_from_int, standardize_name
+from trnsystor.utils import find_closest, get_rgb_from_int
 
 if TYPE_CHECKING:
-    from trnsystor.collections.parameter import ParameterCollection
     from trnsystor.component import Component
     from trnsystor.deck import Deck
     from trnsystor.parsing.tokens import (
@@ -200,43 +199,6 @@ def _build_components(
         _build_user_constants_block(uc_block, dck, ctx)
 
 
-def _implicit_parameters(
-    component: TrnsysModel, values: tuple[str, ...]
-) -> tuple[ParameterCollection | None, tuple[str, ...]]:
-    """Fit complete repetitions of a single question-driven parameter cycle."""
-    cycles = [c for c in component._meta.cycles if c.role == "parameter"]
-    if len(cycles) != 1 or not cycles[0].is_question or len(cycles[0].cycles) != 1:
-        return None, values
-
-    cycle = cycles[0]
-    rows = cycle.idxs
-    if not rows:
-        return None, values
-
-    group = cycle.cycles[0]
-    params = component.parameters
-    fixed = sum(not p._iscycle and not p._is_question for p in params.values())
-    repeats = (len(values) - fixed) // len(rows)
-    repeats = max(int(group.minSize), min(repeats, int(group.maxSize)))
-    params[standardize_name(group.question)] = repeats
-
-    # Setting the Studio question rebuilds the collection without using a deck value.
-    params = component.parameters
-    excess = len(values) - params.size
-    if excess > 0:
-        log.warning(
-            "Unit %d: keeping %d of %d parameter values to fit complete cycles "
-            "within the proforma limits.",
-            component.unit_number,
-            params.size,
-            len(values),
-        )
-        # Type4a has fixed heater settings after the repeated node heights.
-        end = rows[0] + repeats * len(rows)
-        values = values[:end] + values[end + excess :]
-    return params, values
-
-
 def _build_unit(
     ub: ParsedUnitBlock,
     dck: Deck,
@@ -275,14 +237,45 @@ def _build_unit(
 
     # Apply parameter values
     if ub.parameters and component._meta and component._meta.variables:
-        params, values = _implicit_parameters(component, ub.parameters.values)
+        values = ub.parameters.values
+        component._answer_cycle_question("parameter", len(values))
         for i, val in enumerate(values):
-            with contextlib.suppress(ValueError, KeyError, IndexError):
-                # Explicit cycle lengths can change as parameters are assigned.
-                target = component.parameters if params is None else params
-                target[i] = float(val)
+            # setting a parameter can resize the collection
+            if i >= component.parameters.size:
+                break
+            try:
+                component.parameters[i] = float(val)
+            except (KeyError, IndexError, ValueError) as exc:
+                log.warning(
+                    "Unit %d: parameter %d (%s) is not set: %s",
+                    unit_num,
+                    i + 1,
+                    val,
+                    exc,
+                )
+        _check_count(component, "parameters", len(values))
+
+    # Size the inputs before connections are resolved
+    if ub.inputs and component._meta and component._meta.variables:
+        n_inputs = len(ub.inputs.connections)
+        component._answer_cycle_question("input", n_inputs)
+        _check_count(component, "inputs", n_inputs)
 
     dck.update_models(component)
+
+
+def _check_count(component: TrnsysModel, key: str, count: int) -> None:
+    """Warn when *component* doesn't have as many variables as in the deck."""
+    size = getattr(component, key).size
+    if size != count:
+        log.warning(
+            "Unit %d: the deck has %d %s but Type%s has %d",
+            component.unit_number,
+            count,
+            key,
+            component.type_number,
+            size,
+        )
 
 
 def _build_equation_block(
@@ -345,8 +338,11 @@ def _resolve_connections(parsed: ParsedDeck, dck: Deck) -> None:
         if component._meta is None or not component._meta.variables:
             continue
 
+        # Inputs past n_inputs don't exist; index n_inputs could be a question
+        n_inputs = component.inputs.size
+
         # Set input connections
-        for i, conn in enumerate(ub.inputs.connections):
+        for i, conn in enumerate(ub.inputs.connections[:n_inputs]):
             raw = conn.raw
             try:
                 DeckClass.set_typevariable(dck, i, component, raw, "inputs")
@@ -360,7 +356,7 @@ def _resolve_connections(parsed: ParsedDeck, dck: Deck) -> None:
                 )
 
         # Set initial input values
-        for i, val in enumerate(ub.inputs.initial_values):
+        for i, val in enumerate(ub.inputs.initial_values[:n_inputs]):
             try:
                 DeckClass.set_typevariable(
                     dck, i, component, val, "initial_input_values"

@@ -125,6 +125,52 @@ class TestTrnsysModel:
 
         assert weather_type.outputs[26].name == "Beam radiation for surface-2"
 
+    def test_cycles_interleave_rows(self):
+        """Rows of the same cycle repeat together (issue #25)."""
+        model = TrnsysModel.from_xml("tests/input_files/Type14h.xml")
+        question = next(k for k, v in model.parameters.data.items() if v._is_question)
+        model.parameters[question] = 3
+
+        names = [p.name for p in model.parameters.values() if not p._is_question]
+        assert names == [
+            "Initial value of time",
+            "Initial value of function",
+            "Time at point-1",
+            "Value at point-1",
+            "Time at point-2",
+            "Value at point-2",
+            "Time at point-3",
+            "Value at point-3",
+        ]
+        assert str(model.parameters).startswith("PARAMETERS 8\n")
+
+    def test_cycles_do_not_overlap_next_rows(self, tank_type):
+        """Variables that follow a cycle stay after its last repetition."""
+        tank_type.parameters[
+            "How_many_temperature_levels_nodes_should_be_used_in_the_tank_"
+        ] = 3
+        assert [p.name for p in tank_type.parameters[4:9]] == [
+            "Tank loss coefficient",
+            "Height of node-1",
+            "Height of node-2",
+            "Height of node-3",
+            "Auxiliary heater mode",
+        ]
+
+    @pytest.mark.parametrize("n_nodes", [5, 15])
+    def test_resize_cycle_of_copy(self, pipe_type, n_nodes):
+        """The cycles of a copy can be resized, independently of the original."""
+        size = pipe_type.parameters.size
+        n_default = int(pipe_type.parameters["Number_of_Radial_Soil_Nodes"])
+        pipe_type.parameters["Radial_Distance_of_Node_1"] = 0.5
+        new = pipe_type.copy()
+        new.parameters["Number_of_Radial_Soil_Nodes"] = n_nodes
+
+        assert new.parameters.size == size - n_default + n_nodes
+        assert float(new.parameters["Radial_Distance_of_Node_1"]) == 0.5
+        assert all(p.model is new for p in new.parameters.values())
+        assert pipe_type.parameters.size == size
+
     def test_unknown_tag_warns(self, tank_type, caplog):
         """Unknown tags in a proforma should log a warning, not block."""
         import logging
