@@ -19,8 +19,3 @@ class ParameterCollection(VariableCollection):
         from trnsystor.serialization.variables import serialize_parameters
 
         return serialize_parameters(self)
-
-    @property
-    def size(self):
-        """Return the number of inputs."""
-        return len([p for p in self.data if not self.data[p]._is_question])

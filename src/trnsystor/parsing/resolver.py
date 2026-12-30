@@ -237,11 +237,45 @@ def _build_unit(
 
     # Apply parameter values
     if ub.parameters and component._meta and component._meta.variables:
-        for i, val in enumerate(ub.parameters.values):
-            with contextlib.suppress(ValueError, KeyError, IndexError):
+        values = ub.parameters.values
+        component._answer_cycle_question("parameter", len(values))
+        for i, val in enumerate(values):
+            # setting a parameter can resize the collection
+            if i >= component.parameters.size:
+                break
+            try:
                 component.parameters[i] = float(val)
+            except (KeyError, IndexError, ValueError) as exc:
+                log.warning(
+                    "Unit %d: parameter %d (%s) is not set: %s",
+                    unit_num,
+                    i + 1,
+                    val,
+                    exc,
+                )
+        _check_count(component, "parameters", len(values))
+
+    # Size the inputs before connections are resolved
+    if ub.inputs and component._meta and component._meta.variables:
+        n_inputs = len(ub.inputs.connections)
+        component._answer_cycle_question("input", n_inputs)
+        _check_count(component, "inputs", n_inputs)
 
     dck.update_models(component)
+
+
+def _check_count(component: TrnsysModel, key: str, count: int) -> None:
+    """Warn when *component* doesn't have as many variables as in the deck."""
+    size = getattr(component, key).size
+    if size != count:
+        log.warning(
+            "Unit %d: the deck has %d %s but Type%s has %d",
+            component.unit_number,
+            count,
+            key,
+            component.type_number,
+            size,
+        )
 
 
 def _build_equation_block(
@@ -304,8 +338,11 @@ def _resolve_connections(parsed: ParsedDeck, dck: Deck) -> None:
         if component._meta is None or not component._meta.variables:
             continue
 
+        # Inputs past n_inputs don't exist; index n_inputs could be a question
+        n_inputs = component.inputs.size
+
         # Set input connections
-        for i, conn in enumerate(ub.inputs.connections):
+        for i, conn in enumerate(ub.inputs.connections[:n_inputs]):
             raw = conn.raw
             try:
                 DeckClass.set_typevariable(dck, i, component, raw, "inputs")
@@ -319,7 +356,7 @@ def _resolve_connections(parsed: ParsedDeck, dck: Deck) -> None:
                 )
 
         # Set initial input values
-        for i, val in enumerate(ub.inputs.initial_values):
+        for i, val in enumerate(ub.inputs.initial_values[:n_inputs]):
             try:
                 DeckClass.set_typevariable(
                     dck, i, component, val, "initial_input_values"

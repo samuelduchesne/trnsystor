@@ -2,7 +2,7 @@
 
 import collections
 import copy
-import itertools
+import logging
 from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
@@ -19,10 +19,14 @@ from trnsystor.collections.parameter import ParameterCollection
 from trnsystor.collections.specialcards import SpecialCardsCollection
 from trnsystor.component import Component
 from trnsystor.externalfile import ExternalFile
+from trnsystor.quantity import Quantity
 from trnsystor.specialcard import SpecialCard
 from trnsystor.studio import StudioHeader
 from trnsystor.typecycle import TypeCycle
 from trnsystor.typevariable import Derivative, Input, Output, Parameter, TypeVariable
+from trnsystor.utils import resolve_type
+
+log = logging.getLogger(__name__)
 
 
 class MetaData:
@@ -184,10 +188,8 @@ class MetaData:
                 passed to the constructor.
         """
         if kwargs:
-            import logging
-
             tag_names = ", ".join(kwargs.keys())
-            logging.getLogger(__name__).warning(
+            log.warning(
                 "Unknown tags detected in proforma: %s. "
                 "These tags will be ignored. If this causes issues, "
                 "please report it at https://github.com/samuelduchesne/trnsystor/issues",
@@ -228,9 +230,24 @@ class TrnsysModel(Component):
         self._cache: dict = {}
         super().__init__(name=name, meta=meta, ctx=ctx)
 
-    def _invalidate_cache(self):
-        """Clear cached property values."""
-        self._cache.clear()
+    def _invalidate_cache(self, changed=None):
+        """Clear cached property values.
+
+        Args:
+            changed (TypeVariable, optional): The variable whose value changed. The
+                cache holds the variables themselves, so it is only outdated if
+                this variable sets the size of a cycle.
+        """
+        if changed is None or self._sizes_a_cycle(changed):
+            self._cache.clear()
+
+    def _sizes_a_cycle(self, var):
+        """Return True if the value of *var* is the size of a cycle."""
+        return var._is_question or any(
+            sub_cycle.paramName == var.name
+            for cycle in self._meta.cycles or ()
+            for sub_cycle in cycle.cycles or ()
+        )
 
     def __str__(self):
         """Return repr(self)."""
@@ -281,6 +298,9 @@ class TrnsysModel(Component):
                 will be reset.
         """
         new = copy.deepcopy(self)
+        if new._meta is not None and new._meta.variables:
+            # keyed by id, which changed for the copied variables
+            new._meta.variables = {id(v): v for v in new._meta.variables.values()}
         new._unit = next(new._ctx.unit_counter)
         new._ctx.graph.add_node(new)
         if invalidate_connections:
@@ -522,14 +542,8 @@ class TrnsysModel(Component):
         }
         # repeat cycle variables n times
         for cycle in cycles.values():
-            idxs = cycle.idxs
-            # get list of variables that are not cycles
-            items = [
-                output_dict.get(id(key))
-                for key in [
-                    [i for i in output_dict.values() if not i._iscycle][i] for i in idxs
-                ]
-            ]
+            bases = [v for v in output_dict.values() if not v._iscycle]
+            items = [bases[i] for i in cycle.idxs]
             if cycle.is_question:
                 n_times = []
                 for sub_cycle in cycle.cycles:
@@ -589,61 +603,137 @@ class TrnsysModel(Component):
                     )
                     for cycle in cycle.cycles
                 ]
-            item: TypeVariable
-            mydict = {
-                key: self._meta.variables.pop(key)
-                for key in dict(
-                    filter(
-                        lambda kv: kv[1].role == type_ and kv[1]._iscycle,
-                        self._meta.variables.items(),
-                    )
-                )
-            }
-            # pop output_dict items
-            [
-                output_dict.pop(key)
-                for key in dict(
-                    filter(
-                        lambda kv: kv[1].role == type_ and kv[1]._iscycle,
-                        self._meta.variables.items(),
-                    )
-                )
-            ]
-            # make sure to cycle through all possible items
-            items_list = list(
-                zip(items, itertools.cycle(n_times))
-                if len(items) > len(n_times)
-                else zip(itertools.cycle(items), n_times)
+            previous = {}
+            for key, var in list(self._meta.variables.items()):
+                if var.role == type_ and var._iscycle:
+                    previous[var.name] = self._meta.variables.pop(key)
+
+            for base in items:
+                base._iscyclebase = True
+
+            for base, n, order in self._cycle_rows(cycle, items, n_times):
+                name = f"{base.name}-{n}"
+                item = previous.get(name)
+                if item is None:
+                    item = base.copy()
+                    item.name = name
+                    item._iscyclebase = False
+                    item._iscycle = True
+                    item.order = order
+                self._meta.variables[id(item)] = item
+
+    @staticmethod
+    def _cycle_rows(cycle, items, n_times):
+        """Yield the base variable, repetition number and sort order of each row."""
+        start = 0
+        for sub_cycle, count in zip(cycle.cycles, n_times, strict=True):
+            rows = items[start : start + sub_cycle.n_rows]
+            start += sub_cycle.n_rows
+            # Type14h repeats (time, value) together. Insert each extra
+            # group at the last row's order so the stable sort keeps the
+            # pairs together, ahead of any trailing fixed variables.
+            for n in range(1, int(count) + 1):
+                for base in rows:
+                    yield base, n, base.order if n == 1 else rows[-1].order
+
+    def _answer_cycle_question(self, role, count):
+        """Answer the cycle question of *role* so that it holds *count* variables.
+
+        Decks don't store the answer to a proforma ``<question>`` (e.g. the number
+        of points of a Type14); it is implied by the number of variables. The
+        answer is shared by the other roles that ask the same question.
+
+        If the deck implies different answers for parameters and inputs, a warning
+        is logged and each of them keeps the answer of its own count, so that no
+        value of the deck is lost. The roles without a count in the deck (outputs
+        and derivatives) then use the largest answer.
+
+        Args:
+            role (str): "parameter" or "input".
+            count (int): The number of variables of the unit in the deck.
+        """
+        sub_cycles = [
+            sub_cycle
+            for cycle in self._meta.cycles
+            if cycle.role == role and cycle.is_question
+            for sub_cycle in cycle.cycles
+        ]
+        questions = {sub_cycle.question for sub_cycle in sub_cycles}
+        if len(questions) != 1:
+            return  # nothing to infer, or more than one unknown
+        question = questions.pop()
+
+        # Parameters are not set yet: the cycles they size have their default size.
+        # Inputs are sized after the parameters are set.
+        if role == "parameter" and any(
+            sub_cycle.paramName
+            for cycle in self._meta.cycles
+            if cycle.role == role
+            for sub_cycle in cycle.cycles
+        ):
+            log.warning(
+                'Unit %d: can\'t infer the answer to "%s" from the number of '
+                "parameters because Type%s also repeats parameters a number of "
+                "times set by another parameter; check the parameters of this unit",
+                self.unit_number,
+                question,
+                self.type_number,
             )
-            for item_or_none, n_time in items_list:
-                assert item_or_none is not None
-                item = item_or_none
-                item._iscyclebase = True
-                basename = str(item.name)
-                item_base = self._meta.variables.get(id(item))
-                for n, _ in enumerate(range(int(n_time)), start=1):
-                    existing = next(
-                        (
-                            key
-                            for key, value in mydict.items()
-                            if value.name == basename + f"-{n}"
-                        ),
-                        None,
+            return
+
+        collection = self.parameters if role == "parameter" else self.inputs
+        n_rows = sum(sub_cycle.n_rows for sub_cycle in sub_cycles)
+        if n_rows == 0:
+            return  # the size of the cycle has no effect
+        current = next(
+            int(var)
+            for var in collection.data.values()
+            if var._is_question and var.name == question
+        )
+        n_fixed = collection.size - n_rows * current
+        # round up: an incomplete cycle must not drop the values it does have
+        answer = max(0, -(-(count - n_fixed) // n_rows))
+
+        _ = self.outputs, self.derivatives  # make sure their questions exist
+        shared_answer = answer
+        others = []
+        for var in self._meta.variables.values():
+            if not (var._is_question and var.name == question):
+                continue
+            if var.role == role:
+                var_min, var_max = resolve_type(var.min), resolve_type(var.max)
+                if not var_min <= answer <= var_max:
+                    log.warning(
+                        'Unit %d: the answer to "%s" implied by the deck, %d, is '
+                        "outside of the proforma's range [%g, %g]",
+                        self.unit_number,
+                        question,
+                        answer,
+                        var_min,
+                        var_max,
                     )
-                    if existing is not None:
-                        item = mydict.get(existing, item_base.copy())
-                    else:
-                        item = item_base.copy() if item_base else item
-                    assert item is not None
-                    item._iscyclebase = False  # return it back to False
-                    if item._iscycle:
-                        self._meta.variables.update({id(item): item})
-                    else:
-                        item.name = str(basename) + f"-{n}"
-                        if item.order is not None:
-                            item.order += 1 if n_time > 1 else 0
-                        item._iscycle = True
-                        self._meta.variables.update({id(item): item})
+                # not set through the collection, which enforces that range
+                var.value = Quantity(answer, var.value.units)
+                var._deck_count = count
+            elif var._deck_count is None:
+                others.append(var)
+            elif int(var) != answer:
+                log.warning(
+                    'Unit %d: the deck implies different answers to "%s": '
+                    "%d from its %d %ss and %d from its %d %ss",
+                    self.unit_number,
+                    question,
+                    int(var),
+                    var._deck_count,
+                    var.role,
+                    answer,
+                    count,
+                    role,
+                )
+                shared_answer = max(shared_answer, int(var))
+        for var in others:
+            var.value = Quantity(shared_answer, var.value.units)
+        self._invalidate_cache()
 
     def _to_deck(self, min_inputs=0):
         """Return deck representation of self.
