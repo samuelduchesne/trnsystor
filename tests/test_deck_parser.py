@@ -303,3 +303,13 @@ class TestCycleQuestions:
         assert float(model.parameters["Height_of_node_6"]) == 0.6
         assert float(model.parameters["Set_point_temperature_for_element_1"]) == 60
         assert float(model.parameters["Maximum_heating_rate_of_element_2"]) == 8000
+
+    def test_rows_sized_by_a_parameter(self):
+        """Type9c stores the settings of each value to read together."""
+        values = [5, 0, 3, 1, 1, 11, 12, 1, 0, 21, 22, 0, 1, 31, 32, 1, 30, -1]
+        body = "\n".join([f"PARAMETERS {len(values)}", *map(str, values)])
+        model = _loads(_unit_deck("Type9c", body)).models.iloc[1]
+        assert _parameter_values(model) == values
+        for n in (1, 2, 3):
+            assert float(model.parameters[f"Multiplication_factor_{n}"]) == 10 * n + 1
+            assert float(model.parameters[f"Addition_factor_{n}"]) == 10 * n + 2
