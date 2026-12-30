@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial input values written on the same line as the last input connection are no longer read as extra inputs (#25).
 - Setting a value outside of a range that has an infinite bound raises the intended `ValueError` instead of an `OverflowError`. Such a value in a deck no longer aborts loading (#25).
 - Resizing a cycle of a copied model (`model.copy()`) no longer raises an `AssertionError` (#25).
+- Type25 printers no longer write trailing inputs that are unconnected and left at their default, nor their initial values, to the deck file when the number of variables to print exceeds the number connected ([#28](https://github.com/samuelduchesne/trnsystor/issues/28)).
 
 ## [1.5.0] - 2026-10-25
 

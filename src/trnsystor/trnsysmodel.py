@@ -735,11 +735,16 @@ class TrnsysModel(Component):
             var.value = Quantity(shared_answer, var.value.units)
         self._invalidate_cache()
 
-    def _to_deck(self):
-        """Return deck representation of self."""
+    def _to_deck(self, min_inputs=0):
+        """Return deck representation of self.
+
+        Args:
+            min_inputs (int): Number of leading inputs to print even if they are in
+                excess.
+        """
         from trnsystor.serialization.components import serialize_trnsys_model
 
-        return serialize_trnsys_model(self)
+        return serialize_trnsys_model(self, min_inputs)
 
     def update_meta(self, new_meta):
         """Update self with new :class:`MetaData`."""
