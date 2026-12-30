@@ -613,7 +613,14 @@ class TestKeywordNamedEntries:
         assert deck.units[0].labels.values == ("End Time",)
 
     @pytest.mark.parametrize(
-        "card", ["UNIT 2 TYPE 3 Pump", "END", "EQUATIONS 1\nx = 1", "PARAMETERS 1\n5"]
+        "card",
+        [
+            "UNIT 2 TYPE 3 Pump",
+            "UNIT 2 3 Pump",
+            "END",
+            "EQUATIONS 1\nx = 1",
+            "PARAMETERS 1\n5",
+        ],
     )
     def test_too_few_labels_do_not_swallow_the_next_card(self, card):
         deck = parse(f"UNIT 1 TYPE 65 Plotter\nLABELS 3\nTemperatures\n{card}\nEND\n")
@@ -645,6 +652,20 @@ class TestKeywordNamedEntries:
         deck = parse(f"UNIT 1 TYPE 2 Pump\nPARAMETERS 2\n1\n{name}\n")
 
         assert deck.units[0].parameters.values == ("1",)
+
+    def test_unit_card_without_type_after_too_few_parameters(self):
+        deck = parse("UNIT 1 TYPE 2 Pump\nPARAMETERS 3\n1 2\nUNIT 2 50 Fan\nEND\n")
+
+        assert [u.unit.unit_number for u in deck.units] == [1, 2]
+        assert deck.units[0].parameters.values == ("1", "2")
+
+    @pytest.mark.parametrize("block", ["LABELS", "LABELS 0", "PARAMETERS 0"])
+    def test_block_without_entries_takes_none(self, block):
+        deck = parse(f"UNIT 1 TYPE 2 Pump\n{block}\nWIDTH\nEND\n")
+
+        (unit,) = deck.units
+        assert not (unit.labels and unit.labels.values)
+        assert not (unit.parameters and unit.parameters.values)
 
     def test_card_after_too_few_parameters(self):
         deck = parse("UNIT 1 TYPE 2 Pump\nPARAMETERS 3\n1 2\nINPUTS 1\n0,0\n5\nEND\n")

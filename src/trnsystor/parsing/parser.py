@@ -76,7 +76,6 @@ _BLOCK_CARDS = frozenset(
 )
 # Minimum number of arguments of the cards that take several
 _MIN_ARGS = {TokenKind.SIMULATION: 3, TokenKind.TOLERANCES: 2, TokenKind.LIMITS: 2}
-_UNIT_CARD_RE = re.compile(r"\d+\s+type\s+\d+", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?$")
 
 
@@ -91,7 +90,7 @@ def _is_card(token: Token) -> bool:
     if token.kind in _BARE_CARDS:
         return not args
     if token.kind == TokenKind.UNIT:
-        return _UNIT_CARD_RE.match(token.payload) is not None
+        return _UNIT_RE.match(token.payload) is not None
     if token.kind == TokenKind.ASSIGN:
         return True
     if token.kind in _MIN_ARGS:
@@ -442,7 +441,8 @@ class _Parser:
     # -----------------------------------------------------------------
 
     def _handle_in_parameters(self, token: Token) -> None:
-        token = _as_entry(token)
+        if self._expected_count:
+            token = _as_entry(token)
         if token.kind == TokenKind.DATA_LINE:
             for val in token.payload.split():
                 self._collected.append(val)
@@ -532,7 +532,8 @@ class _Parser:
     # -----------------------------------------------------------------
 
     def _handle_in_labels(self, token: Token) -> None:
-        token = _as_entry(token)
+        if self._label_count:
+            token = _as_entry(token)
         if token.kind == TokenKind.DATA_LINE:
             self._label_values.append(token.payload)
             if len(self._label_values) >= self._label_count:
