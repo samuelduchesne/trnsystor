@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setting a value outside of a range that has an infinite bound raises the intended `ValueError` instead of an `OverflowError`. Such a value in a deck no longer aborts loading (#25).
 - Resizing a cycle of a copied model (`model.copy()`) no longer raises an `AssertionError` (#25).
 - Type25 printers no longer write trailing inputs that are unconnected and left at their default, nor their initial values, to the deck file when the number of variables to print exceeds the number connected ([#28](https://github.com/samuelduchesne/trnsystor/issues/28)).
+- Links no longer lose their path when more than four of them share an anchor point: they now overlap existing links as a last resort, and removing a component's connections frees the space their paths used ([#191](https://github.com/samuelduchesne/trnsystor/issues/191)).
 
 ## [1.5.0] - 2026-10-25
 

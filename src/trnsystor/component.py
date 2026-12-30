@@ -324,12 +324,15 @@ class Component(metaclass=ABCMeta):
     def invalidate_connections(self):
         """Iterate over successors and predecessors and remove the edges.
 
-        Todo: restore paths in self.studio_canvas.grid
+        The canvas edges used by the removed links are made available again.
         """
         edges = [(self, nbr) for nbr in self._ctx.graph.successors(self)]
         edges += [(nbr, self) for nbr in self._ctx.graph.predecessors(self)]
         while edges:
             edge = edges.pop()
+            for data in self._ctx.graph.get_edge_data(*edge).values():
+                # Use _path since the path property would route a pending link.
+                self._ctx.canvas.release_path(data["LinkStyle"]._path)
             self._ctx.graph.remove_edge(*edge)
             if self._ctx.graph.has_edge(*edge):
                 edges.append(edge)
