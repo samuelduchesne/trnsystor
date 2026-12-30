@@ -596,3 +596,21 @@ def test_units_reserved_by_fortran_are_not_allocated(tmp_path, ctx):
     models[0].external_files[0] = user_file(12)  # unless the user asks for it
     models[1].external_files[0] = user_file(12)
     assert [assigned(m) for m in models[:2]] == [[12], [30]]
+
+
+@pytest.mark.parametrize("size", ["150", "n"])  # above the maximum, and a name
+@pytest.mark.parametrize(
+    ("ninth", "assign", "expected"),
+    [("1", [45], 45), ("77", [45], 45), ("1", [], 30), ("77", [], 30)],
+)
+def test_parameters_that_do_not_match_the_proforma(
+    caplog, size, ninth, assign, expected
+):
+    """The position of the logical unit is unknown when a cycle isn't resized."""
+    values = ["5", "0", size, "1", *["1", "1", "0", "1"], ninth, *["1"] * 7, "45", "-1"]
+    lines = ["UNIT 1 TYPE 9 Reader", r"*$MODEL .\Type9c.xml"]
+    lines += [f"PARAMETERS {len(values)}", *values]
+    lines += [f'ASSIGN "data.txt" {u}' for u in assign]
+    deck = loads("\n".join(lines) + "\n")
+    assert units_of(deck) == [[expected]]
+    assert "18 parameters" in caplog.text

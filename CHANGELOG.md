@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TrnsysModel.update_meta` keeps the connections of a component and the number of its repeated variables (#26).
 - Loading a deck into a `DeckContext` that already holds models logs a warning when a logical unit of the deck is used by one of them (#26).
 - The `repr` of parameters, inputs, outputs and derivatives no longer fails when a value is a `Constant` or an `Equation` (#26).
+- When the number of parameters of a `UNIT` in a deck differs from its proforma, its logical units are taken from its `ASSIGN` lines, and a warning is logged (#26).
 - `ASSIGN` lines with an unquoted path are no longer ignored when parsing a deck (#26).
 - When a deck has several `UNIT` blocks with the same number, the last one no longer gets the input values of the others (#26).
 

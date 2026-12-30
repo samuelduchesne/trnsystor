@@ -237,6 +237,15 @@ def _load_logical_units(
     loaded: list[ExternalFile] = []
     not_in_deck: list[tuple[TrnsysModel, ExternalFile]] = []
     for ub, files in blocks:
+        if _is_misaligned(ub, files):
+            enabled = [file for file in files.values() if not file._is_disabled]
+            if len(ub.external_files) == len(enabled):
+                for file, statement in zip(enabled, ub.external_files, strict=True):
+                    file._store_unit(statement.logical_unit)
+                loaded += enabled
+            else:
+                not_in_deck += [(f._binding[0], f) for f in enabled if f._binding]
+            continue
         for file in files.values():
             assert file._binding is not None
             model, key = file._binding
@@ -292,6 +301,32 @@ def _load_logical_units(
                     unit,
                     others[unit],
                 )
+
+
+def _is_misaligned(ub: ParsedUnitBlock, files: ExternalFileCollection) -> bool:
+    """Whether the parameters of the deck can't be paired with those of the model.
+
+    This occurs when the size of a cycle was not accepted. The logical units were
+    then read from the wrong lines, so they are reset to their default.
+    """
+    if not files or not ub.parameters:
+        return False
+    model = next(iter(files.values()))._binding[0]
+    count = len(ub.parameters.values)
+    if count == model.parameters.size:
+        return False
+    log.warning(
+        "Unit %d: the deck has %d parameters but the model has %d. Logical units are "
+        "taken from the ASSIGN lines of the unit if there is one per external file, "
+        "or else allocated. Check the parameters of this unit.",
+        ub.unit.unit_number,
+        count,
+        model.parameters.size,
+    )
+    for _, key in (file._binding for file in files.values()):
+        if key is not None:
+            model.parameters[key].value = model.parameters[key].default
+    return True
 
 
 def _set_unknown_units(ub: ParsedUnitBlock, files: ExternalFileCollection) -> None:
