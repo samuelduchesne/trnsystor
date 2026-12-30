@@ -234,6 +234,21 @@ class TestParser:
         assert [c.raw for c in unit.inputs.connections] == connections
         assert list(unit.inputs.initial_values) == initial_values
 
+    @pytest.mark.parametrize("card", ["INPUTS", "INPUTS 0"])
+    def test_parse_inputs_without_count(self, card, caplog):
+        """The first line holds the connections if their number is not declared."""
+        text = f"UNIT 1 TYPE 25 P\n{card}\n1,1 1,2\n3 4\nEND"
+        (unit,) = parse(text).units
+        assert [c.raw for c in unit.inputs.connections] == ["1,1", "1,2"]
+        assert unit.inputs.initial_values == ("3", "4")
+        assert "Line 3: the INPUTS card of unit 1 has no count" in caplog.text
+
+    def test_parse_no_inputs(self, caplog):
+        """A unit can declare that it has no inputs."""
+        (unit,) = parse("UNIT 1 TYPE 25 P\nINPUTS 0\nEND").units
+        assert unit.inputs.connections == ()
+        assert not caplog.records
+
     def test_parse_parameters_stops_at_count(self):
         """Tokens past the declared count are not parameters."""
         text = "UNIT 1 TYPE 14 Load\nPARAMETERS 4\n0 1 2\n3 4 5\nEND"

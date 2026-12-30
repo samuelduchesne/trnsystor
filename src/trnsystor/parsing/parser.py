@@ -9,6 +9,7 @@ No domain objects are created — only raw strings, ints, floats, and
 
 from __future__ import annotations
 
+import logging
 import re
 from enum import Enum, auto
 
@@ -37,6 +38,8 @@ from trnsystor.parsing.tokens import (
     ParsedVersion,
     SourceLocation,
 )
+
+log = logging.getLogger(__name__)
 
 
 class DeckParseError(Exception):
@@ -417,6 +420,15 @@ class _Parser:
         if token.kind == TokenKind.DATA_LINE:
             loc = self._loc(token)
             values = token.payload.split()
+            if self._input_count == 0:
+                log.warning(
+                    "Line %d: the INPUTS card of unit %s has no count; all %d values "
+                    "of this line are read as connections",
+                    token.line_number,
+                    self._current_unit.unit.unit_number if self._current_unit else "?",
+                    len(values),
+                )
+                self._input_count = len(values)
             n_missing = self._input_count - len(self._input_connections)
             for val in values[:n_missing]:
                 self._input_connections.append(ParsedInputConnection(val, loc))
