@@ -556,11 +556,11 @@ class TestTrnsysModel:
         assert 30 <= clone.external_files[0].logical_unit < 999
         assert clone.external_files[0].logical_unit == clone.parameters[8].value.m
 
-        # One remaining number in a narrowed interval, then no free slots.
+        # One remaining number in a narrowed interval, then none.
         clone.parameters[8].max = 31
         assert clone.copy().external_files[0].logical_unit == 31
-        with pytest.raises(ValueError, match="No free logical unit"):
-            clone.copy()
+        # Creating a model must not fail: use the next unit above the interval.
+        assert clone.copy().external_files[0].logical_unit == 32
 
     def test_two_files_named_for_one_parameter(self, tmp_path, caplog):
         from bs4 import BeautifulSoup

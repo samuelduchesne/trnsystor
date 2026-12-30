@@ -287,12 +287,10 @@ class TrnsysModel(Component):
         # invalidates the cache. deepcopy leaves the original integer keys.
         if new._meta and new._meta.variables:
             new._meta.variables = {id(v): v for v in new._meta.variables.values()}
-        if new._meta and new._meta.external_files:
-            # The public collection may contain user-supplied replacements.
-            files = list(new.external_files.values())
-            for file in files:
-                file._logical_unit = next(new._ctx.file_counter)
-            new._bind_external_files(files)
+        files = [f for f in new.external_files.values() if not f._is_disabled]
+        for file in files:
+            file._logical_unit = next(new._ctx.file_counter)
+        new._bind_external_files(files)
         new._ctx.graph.add_node(new)
         if invalidate_connections:
             new.invalidate_connections()
@@ -332,9 +330,11 @@ class TrnsysModel(Component):
     @property
     def external_files(self) -> ExternalFileCollection:
         """Return external files of self."""
-        if "external_files" not in self._cache:
-            self._cache["external_files"] = self._get_external_files()
-        return self._cache["external_files"]
+        # Not in the cache: the user can replace files, which must outlive it.
+        files = self._meta.external_files if self._meta else None
+        if isinstance(files, ExternalFileCollection):
+            return files
+        return ExternalFileCollection()
 
     @property
     def anchor_points(self) -> dict:
@@ -395,7 +395,6 @@ class TrnsysModel(Component):
         model._cache["inputs"] = model._get_inputs()
         model._cache["outputs"] = model._get_outputs()
         model._cache["parameters"] = model._get_parameters()
-        model._cache["external_files"] = model._get_external_files()
 
         return model
 
@@ -473,32 +472,31 @@ class TrnsysModel(Component):
             for tag in tags or ()
             if isinstance(tag, Tag)
         ]
-        self._bind_external_files(files)
+        collection = ExternalFileCollection.from_dict({id(f): f for f in files})
+        collection._model = self
+        self._meta.external_files = collection
+        self._bind_external_files(list(collection.values()))
 
     def _bind_external_files(self, files):
-        self._meta.external_files = {id(file): file for file in files} or None
+        """Give each of `files`, already in the collection, a free logical unit."""
         if not files:
             return
+        others = [
+            file
+            for file in self.external_files.values()
+            if not any(file is f for f in files)
+        ]
         # Loaded decks and manual edits can reserve units ahead of the counter.
-        used = {
-            file._resolved_unit()
+        used = {file._reserved_unit() for file in others}
+        used.update(
+            file._reserved_unit()
             for model in self._ctx.graph
-            if isinstance(model, TrnsysModel) and model is not self and model._meta
+            if isinstance(model, TrnsysModel) and model is not self
             for file in model.external_files.values()
-        }
-        bound = set()
+        )
+        bound = {file._binding[1] for file in others if file._binding}
         for file in files:
             file._bind_parameter(self, used, bound)
-
-    def _get_external_files(self):
-        if self._meta.external_files:
-            ext_files_dict = {
-                attr: self._meta["external_files"][attr]
-                for attr in self._get_filtered_types(ExternalFile, "external_files")
-            }
-            return ExternalFileCollection.from_dict(ext_files_dict)
-        else:
-            return ExternalFileCollection()  # return empty collection
 
     def _get_ordered_filtered_types(self, class_name, store):
         """Return an ordered dict of :class:`TypeVariable`.

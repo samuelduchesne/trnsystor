@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import itertools
 import logging
 import math
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 from bs4 import Tag
 
 from trnsystor.statement import Constant, Equation
+from trnsystor.typevariable import TypeVariable
 from trnsystor.utils import _parse_value, standardize_name
 
 
@@ -56,13 +59,21 @@ class ExternalFile:
 
             file_counter = _default_context.file_counter
         self._logical_unit = next(file_counter)
+        # (model, key of the parameter or None) once the file belongs to a model
         self._binding = None
 
         self.value = self.default
 
     def _bind_parameter(self, model, used, bound):
-        """Allocate an available unit within the proforma's parameter bounds."""
-        self._binding = None
+        """Allocate an available unit, within the parameter bounds if possible.
+
+        Args:
+            model (TrnsysModel): The model this file belongs to.
+            used (set of int): Units that can't be allocated. Updated in place.
+            bound (set of str): Keys of the parameters that already designate
+                another file. Updated in place.
+        """
+        self._binding = (model, None)
         key = standardize_name(self.parameter)
         lower, upper = 30, math.inf
         if key in bound:
@@ -74,29 +85,52 @@ class ExternalFile:
         elif key in model.parameters:
             bound.add(key)
             self._binding = (model, key)
-            if isinstance(self._unit_value, Constant | Equation):
+            if self._is_symbolic:
+                used.add(self._resolved_unit())
                 return  # Preserve an explicit symbolic assignment on copy.
             param = model.parameters[key]
-            lower = math.ceil(max(1, float(param.min)))
-            upper = float(param.max)
+            if float(param.max) >= 1:  # else, no valid unit is within the bounds
+                lower = math.ceil(max(1, float(param.min)))
+                upper = float(param.max)
 
-        unit = max(lower, self._logical_unit)
-        while unit <= upper and unit in used:
-            unit += 1
-        if unit > upper:
-            unit = lower
-            while unit <= upper and unit in used:
-                unit += 1
-        if unit > upper:
-            raise ValueError(f"No free logical unit for {self.parameter}")
-        self.logical_unit = unit
+        unit = lower
+        for first in (max(lower, self._logical_unit), lower):
+            unit = next(n for n in itertools.count(first) if n not in used)
+            if unit <= upper:
+                break
+        # When every unit within the bounds is used, this is the next one above.
+        self._store_unit(unit)
         used.add(unit)
+
+    def _store_unit(self, unit):
+        """Set the unit and its parameter, regardless of the parameter bounds."""
+        self._logical_unit = unit
+        model, key = self._binding or (None, None)
+        if model is not None and key is not None:
+            param = model.parameters[key]
+            param.value = _parse_value(unit, param.type, param.unit)
+
+    def _detached_copy(self):
+        """Return a copy that belongs to no model and prefers the same unit."""
+        new = copy.copy(self)
+        new._logical_unit = self._reserved_unit()
+        new._binding = None
+        return new
+
+    @property
+    def _is_disabled(self):
+        """TRNSYS uses a logical unit of -1 for "no file"."""
+        return self._reserved_unit() <= 0
+
+    @property
+    def _is_symbolic(self):
+        return isinstance(self._unit_value, Constant | Equation)
 
     @property
     def _unit_value(self):
-        if self._binding is None:
+        model, key = self._binding or (None, None)
+        if model is None or key is None:
             return self._logical_unit
-        model, key = self._binding
         param = model.parameters[key]
         return param if isinstance(param, Equation) else param.value
 
@@ -104,27 +138,38 @@ class ExternalFile:
         value = self._unit_value
         if isinstance(value, Constant | Equation):
             value = value.equals_to
-        if value is None:
-            return None
+        if value is None or isinstance(value, TypeVariable):
+            return None  # A variable changes during the simulation.
         try:
             number = float(value)
         except (TypeError, ValueError):
             return None
         return int(number) if number.is_integer() else None
 
+    def _reserved_unit(self):
+        """Return the unit, or the last known one if it can't be resolved."""
+        try:
+            unit = self._resolved_unit()
+        except (KeyError, ValueError):  # the parameters of the model are invalid
+            unit = None
+        return self._logical_unit if unit is None else unit
+
     @property
     def logical_unit(self):
         """ASSIGN requires an integer even when its parameter is symbolic."""
         unit = self._resolved_unit()
         if unit is None:
-            raise ValueError(f"Cannot resolve logical unit for {self.parameter}")
+            raise ValueError(
+                f"Cannot resolve logical unit for {self.parameter}: "
+                "its value must be a constant integer"
+            )
         return unit
 
     @logical_unit.setter
     def logical_unit(self, value):
-        if self._binding is not None:
-            model, key = self._binding
-            if isinstance(self._unit_value, Constant | Equation):
+        model, key = self._binding or (None, None)
+        if model is not None and key is not None:
+            if self._is_symbolic:
                 raise ValueError(f"Cannot renumber symbolic logical unit {key}")
             param = model.parameters[key]
             # This value does not control a cycle. Invalidating all collections

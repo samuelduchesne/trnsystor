@@ -1,14 +1,23 @@
 """ExternalFileCollection module."""
 
+from __future__ import annotations
+
 import collections
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from trnsystor.externalfile import ExternalFile
 from trnsystor.utils import standardize_name
 
+if TYPE_CHECKING:
+    from trnsystor.trnsysmodel import TrnsysModel
+
 
 class ExternalFileCollection(collections.UserDict):
     """A collection of :class:`ExternalFile` objects."""
+
+    # The model this collection belongs to, if any
+    _model: TrnsysModel | None = None
 
     def __getitem__(self, key):
         """Get item."""
@@ -23,8 +32,16 @@ class ExternalFileCollection(collections.UserDict):
     def __setitem__(self, key, value):
         """Set item."""
         if isinstance(value, ExternalFile):
-            """if a ExternalFile is given, simply set it"""
+            """if a ExternalFile is given, set it and link it to its parameter"""
+            if isinstance(key, int):
+                key = list(self.data)[key]
+            if self._model is None or self._model.external_files is not self:
+                super().__setitem__(key, value)
+                return
+            if value._binding is not None:  # it already belongs to a model
+                value = value._detached_copy()
             super().__setitem__(key, value)
+            self._model._bind_external_files([value])
         elif isinstance(value, str | Path):
             """a str, or :class:Path is passed"""
             value = Path(value)

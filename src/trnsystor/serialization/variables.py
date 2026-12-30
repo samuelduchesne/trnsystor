@@ -140,12 +140,14 @@ def serialize_derivatives(obj: DerivativesCollection) -> str:
 
 def serialize_external_files(obj: ExternalFileCollection) -> str:
     """Return deck representation of ExternalFileCollection."""
-    if obj:
+    # A file whose logical unit is -1 is disabled
+    v_ = [
+        ("ASSIGN", f'"{ext_file.value}"', ext_file.logical_unit)
+        for ext_file in obj.values()
+        if ext_file.logical_unit > 0
+    ]
+    if v_:
         head = "*** External files\n"
-        v_ = (
-            ("ASSIGN", f'"{ext_file.value}"', ext_file.logical_unit)
-            for ext_file in obj.values()
-        )
         core = _tabulate.tabulate(v_, tablefmt="plain", numalign="left")
         return str(head) + str(core)
     else:

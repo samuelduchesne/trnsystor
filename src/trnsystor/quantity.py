@@ -209,7 +209,7 @@ class Quantity:
         disp = self._display_units()
         mag = self._magnitude
         # Show integers without decimal point for pint compat
-        mag_str = str(int(mag)) if mag == int(mag) else str(mag)
+        mag_str = str(int(mag)) if mag.is_integer() else str(mag)
         if disp:
             return f"{mag_str} {disp}"
         return mag_str
@@ -222,7 +222,7 @@ class Quantity:
         if "~P" in spec or "~p" in spec:
             disp = self._display_units()
             mag = self._magnitude
-            mag_str = str(int(mag)) if mag == int(mag) else str(mag)
+            mag_str = str(int(mag)) if mag.is_integer() else str(mag)
             return f"{mag_str} {disp}".rstrip()
         # Fall back to formatting the magnitude
         if spec:
