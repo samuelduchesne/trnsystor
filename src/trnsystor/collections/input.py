@@ -9,14 +9,9 @@ class InputCollection(VariableCollection):
     def __repr__(self):
         """Return Deck representation of self."""
         num_inputs = f"{self.size} Inputs:\n"
-        try:
-            inputs = "\n".join(
-                [f'"{key}": {value.value:~P}' for key, value in self.data.items()]
-            )
-        except ValueError:  # Invalid format specifier
-            inputs = "\n".join(
-                [f'"{key}": {value.value}' for key, value in self.data.items()]
-            )
+        inputs = "\n".join(
+            [f'"{key}": {self._format_value(v)}' for key, v in self.data.items()]
+        )
         return num_inputs + inputs
 
     def _to_deck(self):

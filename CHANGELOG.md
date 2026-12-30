@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resizing a cycle of a copied model (`model.copy()`) no longer raises an `AssertionError` (#25).
 - Type25 printers no longer write trailing inputs that are unconnected and left at their default, nor their initial values, to the deck file when the number of variables to print exceeds the number connected ([#28](https://github.com/samuelduchesne/trnsystor/issues/28)).
 - Links no longer lose their path when more than four of them share an anchor point: they now overlap existing links as a last resort, and removing a component's connections frees the space their paths used ([#191](https://github.com/samuelduchesne/trnsystor/issues/191)).
+- The logical unit in the parameters of a component now matches the one on its `ASSIGN` line. Previously the parameter kept the default of the proforma, so TRNSYS could not read the file (#26).
+- An `ExternalFile` assigned to `model.external_files[...]` now sets the logical unit parameter it designates, and is no longer replaced by the file of the proforma when another parameter changes (#26).
+- Loading a deck keeps the logical units of its parameters, including those given as the name of a constant or equation, those outside of the range of the proforma, and `-1` for a disabled file, which is written without an `ASSIGN` line (#26).
+- Loading a deck whose files share a logical unit, as written by trnsystor 1.5.0 and earlier, takes the units from the `ASSIGN` lines of the components involved and logs a warning. Units shared by files whose parameter is not the default of the proforma are only reported. Other decks are not modified (#26).
+- A proforma whose logical unit defaults to `-1` or `0` creates a component without an `ASSIGN` line. Set the parameter to a logical unit to enable the file (#26).
+- `TrnsysModel.update_meta` keeps the connections of a component and the number of its repeated variables (#26).
+- Loading a deck into a `DeckContext` that already holds models logs a warning when a logical unit of the deck is used by one of them (#26).
+- The `repr` of parameters, inputs, outputs and derivatives no longer fails when a value is a `Constant` or an `Equation` (#26).
+- When the number of parameters of a `UNIT` in a deck differs from its proforma, its logical units are taken from its `ASSIGN` lines, and a warning is logged (#26).
+- `ASSIGN` lines with an unquoted path are no longer ignored when parsing a deck (#26).
+- When a deck has several `UNIT` blocks with the same number, the last one no longer gets the input values of the others (#26).
 
 ## [1.5.0] - 2026-10-25
 

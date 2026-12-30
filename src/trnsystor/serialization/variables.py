@@ -24,13 +24,16 @@ _TRIMMABLE_PRINTER_TYPES = frozenset({25})
 def serialize_parameters(obj: ParameterCollection) -> str:
     """Return deck representation of ParameterCollection."""
     from trnsystor.quantity import Quantity
-    from trnsystor.statement import Equation
+    from trnsystor.statement import Constant, Equation
 
     head = f"PARAMETERS {obj.size}\n"
     v_ = []
-    for param in obj.values():
-        if not param._is_question:
-            if isinstance(param.value, Equation):
+    for index, (key, param) in enumerate(obj.items(), start=1):
+        if isinstance(param, Equation):
+            # A replacement Equation occupies the parameter's slot directly.
+            v_.append((param.name, f"! {index} {key}"))
+        elif not param._is_question:
+            if isinstance(param.value, Constant | Equation):
                 v_.append(
                     (
                         param.value.name,
@@ -193,12 +196,14 @@ def serialize_derivatives(obj: DerivativesCollection) -> str:
 
 def serialize_external_files(obj: ExternalFileCollection) -> str:
     """Return deck representation of ExternalFileCollection."""
-    if obj:
+    # A file whose logical unit is -1 is disabled
+    v_ = [
+        ("ASSIGN", f'"{ext_file.value}"', ext_file.logical_unit)
+        for ext_file in obj.values()
+        if ext_file.logical_unit > 0
+    ]
+    if v_:
         head = "*** External files\n"
-        v_ = (
-            ("ASSIGN", f'"{ext_file.value}"', ext_file.logical_unit)
-            for ext_file in obj.values()
-        )
         core = _tabulate.tabulate(v_, tablefmt="plain", numalign="left")
         return str(head) + str(core)
     else:

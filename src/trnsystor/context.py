@@ -38,6 +38,8 @@ class DeckContext:
     names: set[str] = field(default_factory=set)
     constants: dict[str, Constant] = field(default_factory=dict)
     file_counter: Iterator[int] = field(default_factory=lambda: itertools.count(30))
+    # Units on the ASSIGN lines of a loaded deck that belong to no known file
+    reserved_units: set[int] = field(default_factory=set)
 
     def __deepcopy__(self, memo):
         """Return self on deepcopy - context is shared, not copied."""

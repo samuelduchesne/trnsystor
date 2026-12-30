@@ -24,7 +24,7 @@ from trnsystor.specialcard import SpecialCard
 from trnsystor.studio import StudioHeader
 from trnsystor.typecycle import TypeCycle
 from trnsystor.typevariable import Derivative, Input, Output, Parameter, TypeVariable
-from trnsystor.utils import resolve_type
+from trnsystor.utils import resolve_type, standardize_name
 
 log = logging.getLogger(__name__)
 
@@ -290,7 +290,7 @@ class TrnsysModel(Component):
     def copy(self, invalidate_connections=True):
         """Copy object.
 
-        The new object has a new unit_number.
+        The new object has a new unit_number and fresh external file units.
         The new object is translated by 50 pts to the right on the canvas.
 
         Args:
@@ -302,6 +302,10 @@ class TrnsysModel(Component):
             # keyed by id, which changed for the copied variables
             new._meta.variables = {id(v): v for v in new._meta.variables.values()}
         new._unit = next(new._ctx.unit_counter)
+        files = [f for f in new.external_files.values() if not f._is_disabled]
+        for file in files:
+            file._logical_unit = next(new._ctx.file_counter)
+        new._bind_external_files(files)
         new._ctx.graph.add_node(new)
         if invalidate_connections:
             new.invalidate_connections()
@@ -341,9 +345,11 @@ class TrnsysModel(Component):
     @property
     def external_files(self) -> ExternalFileCollection:
         """Return external files of self."""
-        if "external_files" not in self._cache:
-            self._cache["external_files"] = self._get_external_files()
-        return self._cache["external_files"]
+        # Not in the cache: the user can replace files, which must outlive it.
+        files = self._meta.external_files if self._meta else None
+        if isinstance(files, ExternalFileCollection):
+            return files
+        return ExternalFileCollection()
 
     @property
     def anchor_points(self) -> dict:
@@ -398,24 +404,12 @@ class TrnsysModel(Component):
         model._meta.special_cards = (
             {id(var): var for var in special_cards} if special_cards else None
         )
-        file_vars = (
-            [
-                ExternalFile.from_tag(tag, file_counter=model._ctx.file_counter)
-                for tag in tag.find("externalFiles").children
-                if isinstance(tag, Tag)
-            ]
-            if tag.find("externalFiles")
-            else None
-        )
-        model._meta.external_files = (
-            {id(var): var for var in file_vars} if file_vars else None
-        )
+        model._set_external_files(model._meta.external_files)
 
         # Eagerly populate cache
         model._cache["inputs"] = model._get_inputs()
         model._cache["outputs"] = model._get_outputs()
         model._cache["parameters"] = model._get_parameters()
-        model._cache["external_files"] = model._get_external_files()
 
         return model
 
@@ -487,15 +481,37 @@ class TrnsysModel(Component):
         else:
             return SpecialCardsCollection()  # return empty collection
 
-    def _get_external_files(self):
-        if self._meta.external_files:
-            ext_files_dict = {
-                attr: self._meta["external_files"][attr]
-                for attr in self._get_filtered_types(ExternalFile, "external_files")
-            }
-            return ExternalFileCollection.from_dict(ext_files_dict)
-        else:
-            return ExternalFileCollection()  # return empty collection
+    def _set_external_files(self, tags):
+        files = [
+            ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
+            for tag in tags or ()
+            if isinstance(tag, Tag)
+        ]
+        collection = ExternalFileCollection.from_dict({id(f): f for f in files})
+        collection._model = self
+        self._meta.external_files = collection
+        self._bind_external_files(list(collection.values()), from_proforma=True)
+
+    def _bind_external_files(self, files, from_proforma=False):
+        """Give each of `files`, already in the collection, a free logical unit."""
+        if not files:
+            return
+        others = [
+            file
+            for file in self.external_files.values()
+            if not any(file is f for f in files)
+        ]
+        # Loaded decks and manual edits can reserve units ahead of the counter.
+        used = {file._reserved_unit() for file in others} | self._ctx.reserved_units
+        used.update(
+            file._reserved_unit()
+            for model in self._ctx.graph
+            if isinstance(model, TrnsysModel) and model is not self
+            for file in model.external_files.data.values()
+        )
+        bound = {file._binding[1] for file in others if file._binding}
+        for file in files:
+            file._bind_parameter(self, used, bound, from_proforma)
 
     def _get_ordered_filtered_types(self, class_name, store):
         """Return an ordered dict of :class:`TypeVariable`.
@@ -748,9 +764,6 @@ class TrnsysModel(Component):
 
     def update_meta(self, new_meta):
         """Update self with new :class:`MetaData`."""
-        for attr in self._meta.__dict__:
-            if hasattr(new_meta, attr):
-                setattr(self._meta, attr, getattr(new_meta, attr))
         tag = new_meta.variables
         type_vars = [
             TypeVariable.from_tag(tag, model=self)
@@ -765,22 +778,62 @@ class TrnsysModel(Component):
         special_cards = [
             SpecialCard.from_tag(tag) for tag in tag if isinstance(tag, Tag)
         ]
-        self._meta.variables = {id(var): var for var in type_vars}
-        self._meta.cycles = type_cycles
-        self._meta.special_cards = {id(var): var for var in special_cards}
+        previous = self._meta, self._cache
+        graph = self._ctx.graph
+        changes = []
+        try:
+            self._meta = copy.copy(new_meta)
+            self._meta.variables = {id(var): var for var in type_vars}
+            self._meta.cycles = type_cycles
+            self._meta.special_cards = {id(var): var for var in special_cards}
+            self._cache = {}
+            self._keep_cycle_sizes(previous[0].variables or {})
 
-        tag = new_meta.external_files
-        if tag:
-            self._meta.external_files = ExternalFileCollection.from_dict(
-                {
-                    id(ext): ext
-                    for ext in {
-                        ExternalFile.from_tag(tag, file_counter=self._ctx.file_counter)
-                        for tag in tag
-                        if isinstance(tag, Tag)
-                    }
-                }
+            # Connection keys hold the actual variable objects. Refresh both ends
+            # by name, including self-links, without replacing the link styles.
+            for src, dst, key, data in graph.edges(keys=True, data=True):
+                if src is not self and dst is not self:
+                    continue
+                output, input_ = key
+                if src is self:
+                    output = self.outputs.get(standardize_name(output.name))
+                if dst is self:
+                    input_ = self.inputs.get(standardize_name(input_.name))
+                if output is None or input_ is None:
+                    raise ValueError("New metadata is missing a connected variable")
+                changes.append((src, dst, key, (output, input_), data))
+            self._set_external_files(new_meta.external_files)
+        except Exception:
+            self._meta, self._cache = previous
+            raise
+        for src, dst, key, new_key, data in changes:
+            graph.remove_edge(src, dst, key)
+            graph.add_edge(src, dst, key=new_key, **data)
+
+    def _keep_cycle_sizes(self, old_variables):
+        """Set the variables that size a cycle to their value in `old_variables`.
+
+        Otherwise the ports added by a cycle would be missing until it is resized.
+        """
+        old = {(v.role, v.name): v for v in old_variables.values()}
+        sub_cycles = [sub for c in self._meta.cycles for sub in c.cycles or ()]
+
+        def has_size(var, low, high):
+            return isinstance(var.value, Quantity) and (
+                resolve_type(low) <= var.value.m <= resolve_type(high)
             )
+
+        names = {sub.paramName for sub in sub_cycles if sub.paramName}
+        for new in self._meta.variables.values():
+            var = old.get((new.role, new.name))
+            if var and new.name in names and has_size(var, new.min, new.max):
+                new.value = var.value
+        questions = {(s.role, s.question): s for s in sub_cycles if s.question}
+        for key, sub in questions.items():
+            var = old.get(key)
+            if var and has_size(var, sub.minSize, sub.maxSize):
+                var = var.copy()  # it is otherwise created with its default value
+                self._meta.variables[id(var)] = var
 
     def plot(self, show=True):
         """Plot the model.

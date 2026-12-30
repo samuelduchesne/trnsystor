@@ -17,8 +17,11 @@ This replaces the old two-full-pass parsing strategy with one parse
 from __future__ import annotations
 
 import contextlib
+import itertools
 import logging
 import re
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -49,14 +52,17 @@ from trnsystor.statement import (
     Width,
 )
 from trnsystor.trnsysmodel import TrnsysModel
-from trnsystor.utils import find_closest, get_rgb_from_int
+from trnsystor.utils import find_closest, get_rgb_from_int, resolve_type
 
 if TYPE_CHECKING:
+    from trnsystor.collections.externalfile import ExternalFileCollection
     from trnsystor.component import Component
     from trnsystor.deck import Deck
+    from trnsystor.externalfile import ExternalFile
     from trnsystor.parsing.tokens import (
         ParsedDeck,
         ParsedEquationsBlock,
+        ParsedExternalFile,
         ParsedLink,
         ParsedStudioMarkup,
         ParsedUnitBlock,
@@ -93,13 +99,20 @@ def resolve(
     Returns:
         A fully-resolved :class:`Deck` with components and connections.
     """
-    import itertools
-
     from trnsystor.deck import Deck
 
     if ctx is None:
         ctx = DeckContext(unit_counter=itertools.count(100_000))
     proforma_root = Path.cwd() if proforma_root is None else Path(proforma_root)
+
+    # A deck holds one model per unit number: the last one
+    units = {ub.unit.unit_number: ub for ub in parsed.units}
+    if len(units) < len(parsed.units):
+        log.warning("Some UNIT numbers are duplicated. Only the last one is kept.")
+        parsed = replace(
+            parsed,
+            units=[u for u in parsed.units if u is units[u.unit.unit_number]],
+        )
 
     # Phase 1: Build control cards
     cc = _build_control_cards(parsed, ctx)
@@ -187,8 +200,10 @@ def _build_components(
     """Create all TrnsysModel, EquationCollection, ConstantCollection components."""
 
     # Build TrnsysModel components from UNIT blocks
-    for ub in parsed.units:
-        _build_unit(ub, dck, proforma_root, ctx)
+    blocks = [
+        (ub, _build_unit(ub, dck, proforma_root, ctx).external_files)
+        for ub in parsed.units
+    ]
 
     # Build equation blocks (standalone, not in user constants)
     for eq_block in parsed.equation_blocks:
@@ -198,13 +213,218 @@ def _build_components(
     for uc_block in parsed.user_constants_blocks:
         _build_user_constants_block(uc_block, dck, ctx)
 
+    _load_logical_units(blocks, parsed.external_files, dck, ctx)
+
+
+def _load_logical_units(
+    blocks: list[tuple[ParsedUnitBlock, ExternalFileCollection]],
+    other_files: list[ParsedExternalFile],
+    dck: Deck,
+    ctx: DeckContext,
+) -> None:
+    """Set the logical units of the external files from the deck.
+
+    The parameters are trusted, whatever the ASSIGN lines say, unless files share
+    a unit: see :func:`_repair_shared_units`.
+    """
+    symbols: dict[str, Constant | Equation] = {
+        name.lower(): constant for name, constant in ctx.constants.items()
+    }
+    for component in dck.models:
+        if isinstance(component, EquationCollection):
+            symbols.update({name.lower(): eq for name, eq in component.items()})
+
+    loaded: list[ExternalFile] = []
+    not_in_deck: list[tuple[TrnsysModel, ExternalFile]] = []
+    for ub, files in blocks:
+        if _is_misaligned(ub, files):
+            enabled = [file for file in files.values() if not file._is_disabled]
+            if len(ub.external_files) == len(enabled):
+                for file, statement in zip(enabled, ub.external_files, strict=True):
+                    file._store_unit(statement.logical_unit)
+                loaded += enabled
+            else:
+                not_in_deck += [(f._binding[0], f) for f in enabled if f._binding]
+            continue
+        for file in files.values():
+            assert file._binding is not None
+            model, key = file._binding
+            values = ub.parameters.values if ub.parameters else ()
+            value = dict(zip(model.parameters, values, strict=False)).get(key)
+            if value is None:
+                if not file._is_disabled:
+                    not_in_deck.append((model, file))
+                continue
+            loaded.append(file)
+            try:
+                number = float(value)
+            except ValueError:
+                symbol = symbols.get(value.lower(), Equation(value))
+                model.parameters[key].value = symbol
+            else:
+                if number.is_integer():
+                    file._store_unit(int(number))
+
+    _repair_shared_units(blocks, loaded)
+
+    for ub, files in blocks:
+        _set_unknown_units(ub, files)
+
+    # Models added later must not get a unit of the deck, including those of the
+    # ASSIGN lines that belong to no known file.
+    known = {file._resolved_unit() or 0 for file in loaded}
+    units = {a.logical_unit for ub, _ in blocks for a in ub.external_files}
+    units.update(a.logical_unit for a in other_files)
+    ctx.reserved_units |= units - known
+    if units | known:
+        first = max(next(ctx.file_counter), max(units | known) + 1)
+        ctx.file_counter = itertools.count(first)
+    for model, file in not_in_deck:
+        model._bind_external_files([file])
+
+    # Models that were already in the context, which can end up in the same deck
+    deck_models = {id(component) for component in dck.models}
+    others = {
+        file._reserved_unit(): model
+        for model in ctx.graph
+        if isinstance(model, TrnsysModel) and id(model) not in deck_models
+        for file in model.external_files.values()
+    }
+    for ub, files in blocks:
+        for unit in (file._reserved_unit() for file in files.values()):
+            if unit > 0 and unit in others:
+                log.warning(
+                    "[%d]Type%d of the loaded deck uses the logical unit %d of "
+                    "another model of the context: %s",
+                    ub.unit.unit_number,
+                    ub.unit.type_number,
+                    unit,
+                    others[unit],
+                )
+
+
+def _is_misaligned(ub: ParsedUnitBlock, files: ExternalFileCollection) -> bool:
+    """Whether the parameters of the deck can't be paired with those of the model.
+
+    This occurs when the size of a cycle was not accepted. The logical units were
+    then read from the wrong lines, so they are reset to their default.
+    """
+    if not files or not ub.parameters:
+        return False
+    model = next(iter(files.values()))._binding[0]
+    count = len(ub.parameters.values)
+    if count == model.parameters.size:
+        return False
+    log.warning(
+        "Unit %d: the deck has %d parameters but the model has %d. Logical units are "
+        "taken from the ASSIGN lines of the unit if there is one per external file, "
+        "or else allocated. Check the parameters of this unit.",
+        ub.unit.unit_number,
+        count,
+        model.parameters.size,
+    )
+    for _, key in (file._binding for file in files.values()):
+        if key is not None:
+            model.parameters[key].value = model.parameters[key].default
+    return True
+
+
+def _set_unknown_units(ub: ParsedUnitBlock, files: ExternalFileCollection) -> None:
+    """Take the units of symbols that can't be evaluated from the ASSIGN lines."""
+    units = [file._resolved_unit() for file in files.values()]
+    unknown = [f for f, u in zip(files.values(), units, strict=True) if u is None]
+    assigned = [a.logical_unit for a in ub.external_files]
+    for unit in units:
+        if unit in assigned:
+            assigned.remove(unit)
+    for file in unknown:
+        if not file._is_symbolic:
+            continue
+        name = file._unit_value.name
+        if not assigned:
+            log.warning(
+                "Unit %d: the logical unit '%s' can't be evaluated and has no "
+                "ASSIGN line. None will be written.",
+                ub.unit.unit_number,
+                name,
+            )
+        # 0 is not a logical unit: no ASSIGN line is written
+        file._deck_unit = (name, assigned.pop(0) if assigned else 0)
+
+
+def _repair_shared_units(
+    blocks: list[tuple[ParsedUnitBlock, ExternalFileCollection]],
+    loaded: list[ExternalFile],
+) -> None:
+    """Use the ASSIGN lines of the units whose files share a logical unit.
+
+    Such a deck is invalid. This is what trnsystor<=1.5.0 wrote: the default of
+    the proforma in every parameter, and the actual units on the ASSIGN lines.
+    Hence, only the parameters that have their default value are changed, or those
+    whose unit was just given to another file by this function.
+    """
+    given: set[int] = set()
+
+    def is_repairable(file: ExternalFile) -> bool:
+        assert file._binding is not None
+        model, key = file._binding
+        if key is None:
+            return True
+        if file._is_symbolic:
+            return False
+        unit = file._resolved_unit()
+        return unit in given or unit == resolve_type(model.parameters[key].default)
+
+    while True:
+        counts = Counter(file._resolved_unit() for file in loaded)
+        shared = {u for u, n in counts.items() if u is not None and u > 0 and n > 1}
+        if not shared:
+            return
+        changes = []
+        for ub, files in blocks:
+            units = {id(file): file._resolved_unit() for file in files.values()}
+            enabled = [f for f in files.values() if not f._is_disabled]
+            assigned = [a.logical_unit for a in ub.external_files]
+            if len(assigned) != len(enabled) or not any(
+                file in loaded and units[id(file)] in shared for file in enabled
+            ):
+                continue
+            mismatched = []
+            for file in enabled:
+                if units[id(file)] in assigned:
+                    assigned.remove(units[id(file)])
+                else:
+                    mismatched.append(file)
+            if all(is_repairable(file) for file in mismatched):
+                changes += [
+                    (ub.unit.unit_number, *change)
+                    for change in zip(mismatched, assigned, strict=True)
+                ]
+        if not changes:
+            log.warning(
+                "External files share the logical unit(s) %s. Check the deck.",
+                ", ".join(map(str, sorted(shared))),
+            )
+            return
+        for unit_number, file, unit in changes:
+            log.warning(
+                "Unit %d: the logical unit of '%s' is changed from %s, which is "
+                "used by several files, to %d as on its ASSIGN line",
+                unit_number,
+                file.question,
+                file._resolved_unit(),
+                unit,
+            )
+            file._store_unit(unit)
+            given.add(unit)
+
 
 def _build_unit(
     ub: ParsedUnitBlock,
     dck: Deck,
     proforma_root: Path,
     ctx: DeckContext,
-) -> None:
+) -> TrnsysModel:
     """Build a single TrnsysModel from a ParsedUnitBlock."""
     unit_num = ub.unit.unit_number
     type_num = ub.unit.type_number
@@ -262,6 +482,7 @@ def _build_unit(
         _check_count(component, "inputs", n_inputs)
 
     dck.update_models(component)
+    return component
 
 
 def _check_count(component: TrnsysModel, key: str, count: int) -> None:

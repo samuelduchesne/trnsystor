@@ -1,5 +1,7 @@
 """Test module."""
 
+import copy
+import itertools
 import os
 import sys
 from pathlib import Path
@@ -9,7 +11,9 @@ import pytest
 from shapely.geometry import LineString, Point
 
 from trnsystor.component import Component
-from trnsystor.statement import Constant
+from trnsystor.context import DeckContext
+from trnsystor.parsing.parser import parse
+from trnsystor.statement import Constant, Equation
 from trnsystor.trnsysmodel import TrnsysModel
 
 
@@ -496,8 +500,182 @@ class TestTrnsysModel:
             assert input + 2 == float(input) + 2
             assert input - 2 == float(input) - 2
 
-    def test_external_file(self, weather_type):
-        print(weather_type._to_deck())
+    def test_external_file_logical_units(self):
+        """The parameter named by the proforma must agree with ASSIGN (#26)."""
+        ctx = DeckContext()
+        readers = [
+            ("Type15-2", 1),
+            ("Type9c", 8),
+            ("Type15-3", 1),
+            ("Type107-simplified", 2),
+        ]
+        for unit, (xml, index) in enumerate(readers, start=30):
+            model = TrnsysModel.from_xml(f"tests/input_files/{xml}.xml", ctx=ctx)
+            model.external_files[0] = f"data {unit}.txt"
+            assert model.parameters[index].value.m == unit
+
+            block = parse(model._to_deck()).units[0]
+            assert block.parameters.values[index] == str(unit)
+            assert block.external_files[0].logical_unit == unit
+            assert block.external_files[0].path == f"data {unit}.txt"
+
+    def test_external_file_unit_edits(self):
+        model = TrnsysModel.from_xml(
+            "tests/input_files/Type15-3.xml", ctx=DeckContext()
+        )
+        model.parameters["Logical_unit"] = 55
+        assert model.external_files[0].logical_unit == 55
+
+        model.external_files[0].logical_unit = 61
+        assert model.parameters["Logical_unit"].value.m == 61
+        block = parse(model._to_deck()).units[0]
+        assert block.parameters.values[1] == "61"
+        assert block.external_files[0].logical_unit == 61
+
+    def test_external_file_units_on_copy(self):
+        model = TrnsysModel.from_xml(
+            "tests/input_files/Type15-3.xml", ctx=DeckContext()
+        )
+        other = model.copy()
+        assert other.external_files[0].logical_unit == 31
+        other.external_files[0].logical_unit = 42
+        assert other.parameters["Logical_unit"].value.m == 42
+        assert model.parameters["Logical_unit"].value.m == 30
+        assert model.external_files[0].logical_unit == 30
+
+    def test_external_file_units_after_metadata_update(self):
+        from trnsystor.trnsysmodel import MetaData
+
+        model = TrnsysModel.from_xml("tests/input_files/Type9c.xml", ctx=DeckContext())
+        assert model.external_files[0].logical_unit == 30
+        model.update_meta(MetaData.from_xml("tests/input_files/Type15-3.xml"))
+        assert model.parameters["Logical_unit"].value.m == 31
+        assert model.external_files[0].logical_unit == 31
+
+    def test_units_in_loaded_deck(self):
+        from trnsystor import Deck
+
+        xml = "tests/input_files/Type15-3.xml"
+        model = TrnsysModel.from_xml(xml, ctx=DeckContext())
+        model.parameters[1] = 31
+        deck = Deck.loads(model._to_deck(), proforma_root="tests/input_files")
+        loaded = deck.models[0]
+        other = TrnsysModel.from_xml(xml, ctx=deck._ctx)
+        assert loaded.external_files[0].logical_unit == 31
+        assert other.external_files[0].logical_unit != 31
+
+        other.external_files[0].logical_unit = 33
+        loaded.parameters[1] = 34
+        clone = other.copy()
+        assert clone.external_files[0].logical_unit not in {33, 34}
+        assert clone.external_files[0].logical_unit == clone.parameters[1].value.m
+
+    def test_copy_keeps_replacements(self):
+        from trnsystor.externalfile import ExternalFile
+
+        model = TrnsysModel.from_xml(
+            "tests/input_files/Type15-3.xml", ctx=DeckContext()
+        )
+        key = next(iter(model.external_files))
+        model.external_files[key] = ExternalFile(
+            "Weather?", "mine.epw", [], "Logical unit", "no", file_counter=iter([47])
+        )
+        model.parameters["Tilted_Surface_Radiation_Mode"] = Equation("mode", 2)
+        clone = model.copy()
+        assert clone.external_files[0].value == Path("mine.epw")
+        assert isinstance(clone.parameters["Tilted_Surface_Radiation_Mode"], Equation)
+        assert clone.external_files[0].logical_unit == clone.parameters[1].value.m
+
+    @pytest.mark.parametrize("symbol", [Equation, Constant])
+    @pytest.mark.parametrize("key", ["Logical_unit", 1])
+    def test_symbolic_file_unit(self, symbol, key):
+        ctx = DeckContext()
+        model = TrnsysModel.from_xml("tests/input_files/Type15-3.xml", ctx=ctx)
+        value = (
+            Constant("lu", 55, ctx=ctx) if symbol is Constant else Equation("lu", "55")
+        )
+        model.parameters[key] = value
+        clone = model.copy()
+        for reader in (model, clone):
+            parameter = reader.parameters["Logical_unit"]
+            if symbol is Constant:
+                parameter = parameter.value
+            assert isinstance(parameter, symbol)
+            assert reader.external_files[0].logical_unit == 55
+            block = parse(reader._to_deck()).units[0]
+            assert len(block.parameters.values) == 9
+            assert block.parameters.values[1] == "lu"
+            assert block.external_files[0].logical_unit == 55
+            with pytest.raises(ValueError, match="symbolic"):
+                reader.external_files[0].logical_unit = 60
+
+    @pytest.mark.parametrize("expression", ["[1,1]", None, "55.5"])
+    def test_unresolved_file_unit(self, expression):
+        model = TrnsysModel.from_xml(
+            "tests/input_files/Type15-3.xml", ctx=DeckContext()
+        )
+        model.parameters["Logical_unit"] = Equation("lu", expression)
+        with pytest.raises(ValueError, match="logical unit"):
+            model._to_deck()
+
+    def test_update_meta_keeps_connections(self):
+        from trnsystor.trnsysmodel import MetaData
+
+        xml = "tests/input_files/Type146.xml"
+        ctx = DeckContext()
+        source = TrnsysModel.from_xml(xml, ctx=ctx)
+        target = TrnsysModel.from_xml(xml, ctx=ctx)
+        other = TrnsysModel.from_xml(xml, ctx=ctx)
+        source.connect_to(target, mapping={0: 0})
+        source.connect_to(other, mapping={1: 1})
+        target.update_meta(MetaData.from_xml(xml))
+        source.update_meta(MetaData.from_xml(xml))
+        assert target.inputs[0].predecessor is source.outputs[0]
+        assert other.inputs[1].predecessor is source.outputs[1]
+        assert source.outputs[0].successors == [target.inputs[0]]
+        assert parse(target._to_deck()).units[0].inputs.connections[0].raw == "1,1"
+
+        # A proforma without that port must not leave a half-updated graph.
+        with pytest.raises(ValueError, match="connected"):
+            target.update_meta(MetaData.from_xml("tests/input_files/Type15-3.xml"))
+        assert target.inputs[0].predecessor is source.outputs[0]
+        assert target.type_number == 146
+
+    def test_reuse_free_units_within_parameter_bounds(self):
+        ctx = DeckContext(file_counter=itertools.count(999))
+        model = TrnsysModel.from_xml("tests/input_files/Type9c.xml", ctx=ctx)
+        clone = model.copy()
+        assert model.external_files[0].logical_unit == 999
+        assert 30 <= clone.external_files[0].logical_unit < 999
+        assert clone.external_files[0].logical_unit == clone.parameters[8].value.m
+
+        # One remaining number in a narrowed interval, then none.
+        clone.parameters[8].max = 31
+        assert clone.copy().external_files[0].logical_unit == 31
+        # Creating a model must not fail: use the next unit above the interval.
+        assert clone.copy().external_files[0].logical_unit == 32
+
+    def test_two_files_named_for_one_parameter(self, tmp_path, caplog):
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(Path("tests/input_files/Type15-3.xml").read_text(), "xml")
+        extra = copy.copy(soup.externalFile)
+        extra.question.string = "Another weather file?"
+        soup.externalFiles.append(extra)
+        xml = tmp_path / "two.xml"
+        xml.write_text(str(soup))
+        model = TrnsysModel.from_xml(xml, ctx=DeckContext())
+        assert model.parameters[1].value.m == 30
+        assert [f.logical_unit for f in model.external_files.values()] == [30, 31]
+        assert "Logical unit" in caplog.text
+
+    def test_standalone_external_file_unit(self):
+        from trnsystor.externalfile import ExternalFile
+
+        file = ExternalFile("Data?", "data.txt", [], "", "no", file_counter=iter([38]))
+        assert file.logical_unit == 38
+        file.logical_unit = 39
+        assert file.logical_unit == 39
 
     def test_get_external_file(self, weather_type):
         from trnsystor.externalfile import ExternalFile
