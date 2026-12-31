@@ -1,0 +1,38 @@
+{
+  "template": "https://github.com/samuelduchesne/project-kit-cookiecutter",
+  "commit": "ff2257a3df72b08575d89f5ba7ad3953af4ae980",
+  "checkout": "main",
+  "context": {
+    "cookiecutter": {
+      "author": "Samuel Letellier-Duchesne",
+      "email": "samuel.letellier-duchesne@polymtl.ca",
+      "author_github_handle": "samuelduchesne",
+      "project_name": "trnsystor",
+      "project_slug": "trnsystor",
+      "project_description": "A python TRNSYS type parser",
+      "layout": "src",
+      "minimum_python_version": "3.10",
+      "development_python_version": "3.13",
+      "type_checker": "pyright",
+      "include_py_typed": true,
+      "include_github_actions": true,
+      "codecov": true,
+      "publish_to_pypi": true,
+      "deptry": true,
+      "dockerfile": false,
+      "devcontainer": false,
+      "mkdocs": true,
+      "dvc": false,
+      "changelog": true,
+      "agent_instructions": "none",
+      "agent_profile": "minimal",
+      "open_source_license": "MIT license",
+      "_extensions": [
+        "local_extensions.BooleanOverridesExtension"
+      ],
+      "_template": "https://github.com/samuelduchesne/project-kit-cookiecutter",
+      "_commit": "ff2257a3df72b08575d89f5ba7ad3953af4ae980"
+    }
+  },
+  "directory": null
+}
