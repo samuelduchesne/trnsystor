@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
+### Changed
+
+- Cycle questions (e.g. the number of tank nodes) are no longer written as an extra row in the `DERIVATIVES` block. In every collection (inputs, initial input values, outputs, parameters and derivatives), they are no longer counted, iterated or reachable by position, only by name ([#190](https://github.com/samuelduchesne/trnsystor/issues/190)).
+- Repeated parameters now follow deck order. After changing the count, Type14h time/value pairs stay together and Type4a node heights precede the heater settings. Scripts that set these parameters by position may need to update their indices. The same applies to repeated inputs, outputs and derivatives, and to other types such as Type9c, Type15, Type158 and Type647: for instance, `outputs[1]` of a Type647 is now `Outlet Flowrate-1` instead of `Outlet Temperature-2` (#25).
+
 ### Fixed
 
 - Loading a deck no longer cuts a block short at an entry that starts with a keyword. Assignments such as `END = 8760` or `WIDTH = 10` in `CONSTANTS` and `EQUATIONS` blocks, labels such as `End time`, and constants named like a keyword given as parameters or inputs are kept. Previously that entry and the rest of its block were dropped ([#198](https://github.com/samuelduchesne/trnsystor/issues/198)).
-- Cycle questions (e.g. the number of tank nodes) are no longer written as an extra row in the `DERIVATIVES` block. In every collection (inputs, initial input values, outputs, parameters and derivatives), they are no longer counted, iterated or reachable by position, only by name ([#190](https://github.com/samuelduchesne/trnsystor/issues/190)).
-- Repeated parameters now follow deck order. After changing the count, Type14h time/value pairs stay together and Type4a node heights precede the heater settings. Scripts that set these parameters by position may need to update their indices. The same applies to repeated inputs, outputs and derivatives, and to other types such as Type9c, Type15, Type158 and Type647: for instance, `outputs[1]` of a Type647 is now `Outlet Flowrate-1` instead of `Outlet Temperature-2` (#25).
 - Loading a deck now keeps every parameter and input of the units whose number of variables is implied by a proforma question, such as Type14 forcing functions and printers, even beyond the limits of the proforma. Previously a value was mistaken for the answer to the question (#25).
 - Loading a deck logs a warning when a parameter value can't be set, or when the number of parameters or inputs of a unit doesn't match its proforma, such as an incomplete or oversized cycle, or counts that imply different answers to the same question (#25).
 - Initial input values written on the same line as the last input connection are no longer read as extra inputs (#25).
@@ -64,5 +69,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Development lockfile now resolves Pillow 13.0.0 on Python 3.11+, fixing GHSA-58r4-6rv3-gfh8 (out-of-bounds access in `_imagingmorph`) and other Pillow advisories. Pillow is not a runtime dependency of trnsystor.
 
-[unreleased]: https://github.com/samuelduchesne/trnsystor/compare/v1.5.0...HEAD
+[unreleased]: https://github.com/samuelduchesne/trnsystor/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/samuelduchesne/trnsystor/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/samuelduchesne/trnsystor/compare/v1.4.1...v1.5.0
